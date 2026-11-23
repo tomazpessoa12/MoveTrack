@@ -11,11 +11,11 @@ function receiptMonth(value){const parts=new Intl.DateTimeFormat('en-CA',{timeZo
 function monthTitle(month){const [year,m]=month.split('-').map(Number),label=new Intl.DateTimeFormat('pt-BR',{timeZone:ZONE,month:'long'}).format(new Date(Date.UTC(year,m-1,15)));return `${label[0].toUpperCase()+label.slice(1)} de ${year}`}
 function reportGroups(data,options){
  const month=String(options.month||'');if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))throw Error('Mês inválido para o relatório.');
- const types=options.types===undefined?['pallet','avulso']:options.types;if(!Array.isArray(types)||types.some(type=>!['pallet','avulso'].includes(type)))throw Error('Tipo de relatório inválido.');
+ const types=options.types===undefined?['pallet','avulso','avaria']:options.types;if(!Array.isArray(types)||types.some(type=>!['pallet','avulso','avaria'].includes(type)))throw Error('Tipo de relatório inválido.');
  const order=options.order||'date-asc';if(!['date-asc','date-desc','pallets-asc','pallets-desc','units-asc','units-desc'].includes(order))throw Error('Ordenação inválida.');
  const findItems=(ids,items)=>ids.map(id=>items.find(item=>item.id===id)).filter(Boolean).map(item=>({...item,...productDetails(data,item)}));
- const groups=(data.receipts||[]).filter(receipt=>receiptMonth(receipt.receivedAt)===month).map(receipt=>({...receipt,pallets:types.includes('pallet')?findItems(receipt.palletIds||[],data.pallets||[]):[],partials:types.includes('avulso')?findItems(receipt.partialIds||[],data.partials||[]):[]})).filter(receipt=>receipt.pallets.length+receipt.partials.length);
- const units=receipt=>[...receipt.pallets,...receipt.partials].reduce((n,item)=>n+Number(item.quantity||0),0);
+ const groups=(data.receipts||[]).filter(receipt=>receiptMonth(receipt.receivedAt)===month).map(receipt=>({...receipt,pallets:types.includes('pallet')?findItems(receipt.palletIds||[],data.pallets||[]):[],partials:types.includes('avulso')?findItems(receipt.partialIds||[],data.partials||[]):[],damageItems:types.includes('avaria')?(receipt.damageItems||[]):[]})).filter(receipt=>receipt.pallets.length+receipt.partials.length+receipt.damageItems.length);
+ const units=receipt=>[...receipt.pallets,...receipt.partials,...receipt.damageItems].reduce((n,item)=>n+Number(item.quantity||0),0);
  const [key,direction]=order.split('-'),sign=direction==='desc'?-1:1;
  groups.sort((a,b)=>{const av=key==='date'?new Date(a.receivedAt).getTime():key==='pallets'?physicalCount(a.pallets):units(a),bv=key==='date'?new Date(b.receivedAt).getTime():key==='pallets'?physicalCount(b.pallets):units(b);return sign*(av-bv)||new Date(a.receivedAt)-new Date(b.receivedAt)||String(a.id).localeCompare(String(b.id))});
  return{month,groups,totals:{receipts:groups.length,pallets:groups.reduce((n,g)=>n+physicalCount(g.pallets),0),partials:groups.reduce((n,g)=>n+g.partials.length,0),units:groups.reduce((n,g)=>n+units(g),0)},units};
@@ -43,7 +43,7 @@ function monthlyPdf(data,options={}){
    const receiptHead=(receipt,index,continued=false)=>{doc.save().roundedRect(left,y,20,20,4).fill(ink).restore();font(9,true,'#ffffff');doc.text(String(index+1),left,y+5,{width:20,align:'center',lineBreak:false});text(`${stamp(receipt.receivedAt)} · ${physicalCount(receipt.pallets)} paletes · ${number(report.units(receipt))} unidades${continued?' (continuação)':''}`,left+28,y+4,width-28,9,true);y+=32};
    const columnHeads=receipt=>{text(`PALETES (${physicalCount(receipt.pallets)})`,xs[0],y,listWidth,9,true);text(`AVULSOS (${receipt.partials.length})`,xs[1],y,listWidth,9,true);y+=19};
    for(const [index,receipt] of report.groups.entries()){
-    const rows=[receipt.pallets,receipt.partials].map(items=>items.length?[...items].sort((a,b)=>a.name.localeCompare(b.name,'pt-BR')).map(item=>({lines:wrap(`${item.name} · ${number(item.quantity)} un.`,listWidth),code:item.code?`Cód: ${item.code}`:''})):[{lines:['Nenhum item.'],code:''}]);
+    const rows=[receipt.pallets,receipt.partials].map(items=>items.length?[...items].sort((a,b)=>a.name.localeCompare(b.name,'pt-BR')).map(item=>({lines:wrap(`${item.name} · ${number(item.quantity)} und`,listWidth),code:item.code?`Cód: ${item.code}`:''})):[{lines:['Nenhum item.'],code:''}]);
     const rowHeight=row=>row.lines.length*12+(row.code?12:0)+8;
     const rowsHeight=Math.max(...rows.map(items=>items.reduce((n,item)=>n+rowHeight(item),0))),observation=receipt.observation?wrap(receipt.observation,width-28):[];
     const blockHeight=32+19+rowsHeight+(observation.length?22+observation.length*12:0)+17;
@@ -53,6 +53,11 @@ function monthlyPdf(data,options={}){
      const row=rows.map(items=>items[i]),height=Math.max(...row.map(item=>item?rowHeight(item):0));
      if(y+height>bottom){nextPage();receiptHead(receipt,index,true);columnHeads(receipt)}
      const top=y;row.forEach((item,column)=>{if(!item)return;item.lines.forEach((value,n)=>text(value,xs[column],top+n*12,listWidth,9));if(item.code)text(item.code,xs[column],top+item.lines.length*12,listWidth,8,false,muted)});y=top+height;
+    }
+    if(receipt.damageItems.length){
+     if(y+36>bottom){nextPage();receiptHead(receipt,index,true)}
+     text('AVARIAS RECEBIDAS',left+28,y,width-28,8,true,muted);y+=18;
+     for(const entry of receipt.damageItems)for(const value of wrap(`${entry.product} · ${number(entry.quantity)} und · Cód. ${entry.productCode}`,width-28)){if(y+12>bottom){nextPage();receiptHead(receipt,index,true)}text(value,left+28,y,width-28,9);y+=12}
     }
     if(observation.length){if(y+40>bottom){nextPage();receiptHead(receipt,index,true)}text('OBSERVAÇÃO',left+28,y+4,width-28,8,true,muted);y+=20;for(const value of observation){if(y+12>bottom){nextPage();receiptHead(receipt,index,true)}text(value,left+28,y,width-28,9);y+=12}}
     y+=8;line(y);y+=16;

@@ -1,4 +1,4 @@
-/* MoveTrack v1.8.0 — interface de movimentação. */
+/* MoveTrack v1.9.3 — interface de movimentação. */
 document.head.insertAdjacentHTML('beforeend','<link rel="stylesheet" href="/movetrack.css">');
 const mtIconNames={report:'chart-line',register:'boxes-stacked',pending:'clipboard-list',partial:'box','partial-add':'arrow-up-from-bracket','partial-receive':'mt-arrow-down-from-bracket',receive:'truck',catalog:'tags',settings:'gear',camera:'qrcode',check:'circle-check',alert:'triangle-exclamation',image:'image',collapse:'chevron-left',expand:'chevron-right'};
 const mtIcon=name=>{const [viewBox,body]=window.mtFaIcons?.[mtIconNames[name]||name]||window.mtFaIcons['circle-info'];return `<svg viewBox="${viewBox}" fill="currentColor" aria-hidden="true">${body}</svg>`};
@@ -125,6 +125,9 @@ bindPublic=function(){
 };
 
 function mtButtonIconName(button){
+  const damageIcon={avarias:'square-fragile','registrar-avarias':'square-fragile-plus','receber-avarias':'recycle'}[button.dataset.production||button.dataset.logistics];
+  if(damageIcon)return damageIcon;
+  if(button.hasAttribute('data-damage-scan'))return 'barcode';
   const id=button.id||'',label=(button.getAttribute('aria-label')||button.textContent||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
   if(id==='toggle-password')return label.includes('ocultar')?'eye':'eye-slash';
   if(id==='apply')return 'filter';if(id==='pdf')return 'file-pdf';if(id==='csv')return 'file-csv';
@@ -153,7 +156,7 @@ function mtButtonIconName(button){
 function mtEnhanceButtons(root=document){
   const buttons=root.querySelectorAll?.('button')||[];
   buttons.forEach(button=>{
-    if(button.matches('.mt-menu-item,#mt-collapse,.mt-mobile-menu,.mt-toast button,.receipt-row'))return;
+    if(button.matches('.mt-menu-item,.mt-menu-area,[data-damage-sort],#mt-collapse,.mt-mobile-menu,.mt-toast button,.receipt-row'))return;
     if(button.querySelector('.mt-button-icon'))return;
     if(button.id==='toggle-password')button.replaceChildren();
     else if(button.querySelector('svg'))return;
@@ -202,6 +205,10 @@ adminLogin=function(){
 };
 
 const mtReleaseNotes=[
+ {version:'1.9.3',improvements:['Ordenação das ocorrências e novos ajustes no Monitor de Avarias.'],fixes:['O menu destaca a tela e a área atuais desde a abertura.']},
+ {version:'1.9.2',improvements:['Monitor de avarias por etapa, Top 5 no relatório, menu agrupado e guia retangular para código de barras.'],fixes:[]},
+ {version:'1.9.1',improvements:['Identificação por foto, ícones e cores por etapa e novo layout do relatório de avarias.'],fixes:[]},
+ {version:'1.9.0',improvements:['Fluxo completo de avarias com leitura de código de barras, motivos configuráveis e relatórios.'],fixes:[]},
  {version:'1.8.0',improvements:['Login Sankhya Om e aba Integração.'],fixes:['Controle de acesso por código de usuário no servidor.']},
  {version:'1.7.0',improvements:['Atualização manual do catálogo por API Sankhya, com progresso e resumo de resultados.'],fixes:['Resultados inválidos ou incompletos preservam o catálogo anterior.']},
  {version:'1.6.2',improvements:[],fixes:['Seta dos paletes mistos segue o mesmo padrão visual dos recebimentos.']},
@@ -291,12 +298,30 @@ admin=function(){
   mtSidebar();mtEnhancePublic();mtDecorateBatch();
   mtRenderChangelog();
 };
-const mtMenu=[['Administração',[['relatorio','Relatório','report'],['catalogo','Catálogo de produtos','catalog'],['configuracoes','Configurações','settings'],['integracao','Integração','link']]],['Produção',[['registrar','Registrar palete','register'],['pendentes','Paletes Pendentes','pending'],['avulso','Adicionar Avulsos','partial-add']]],['Logística',[['receber','Receber transferências','receive'],['receber-avulsos','Receber avulsos','partial-receive']]]];
+const mtMenu=[['Administração',[['relatorio','Relatório de Recebimentos','receive'],['relatorio-avarias','Relatório de Avarias','square-fragile'],['monitor-avarias','Monitor de Avarias','tachograph-digital'],['catalogo','Catálogo de produtos','catalog'],['configuracoes','Configurações','settings'],['integracao','Integração','link']]],['Produção',[['registrar','Registrar palete','register'],['pendentes','Paletes Pendentes','pending'],['avulso','Adicionar Avulsos','partial-add'],['producao-avarias','Avarias','square-fragile']]],['Logística',[['receber','Receber transferências','receive'],['receber-avulsos','Receber avulsos','partial-receive'],['registrar-avarias','Registrar avarias','square-fragile-plus'],['receber-avarias','Receber avarias','recycle']]]];
 function mtSidebar(){
   const shell=app.querySelector('.shell'),nav=shell?.querySelector('.admin-nav');if(!nav)return;
   const page=document.createElement('div');page.className='mt-admin-layout';
   const aside=document.createElement('aside');aside.className='mt-sidebar';aside.id='mt-sidebar';
-  aside.innerHTML=`<div class="mt-sidebar-head"><strong>Menu</strong><button type="button" id="mt-collapse" aria-label="Recolher menu" title="Recolher menu">${mtIcon('collapse')}${mtIcon('expand')}</button></div>${mtMenu.map(([group,items])=>`<div class="mt-menu-group mt-group-${group==='Produção'?'production':group==='Logística'?'logistics':'admin'}"><h3>${group}</h3>${items.filter(([id])=>id!=='integracao'||state.user?.integrationAllowed).map(([id,label,icon])=>`<button type="button" class="mt-menu-item ${state.adminView===id?'active':''} mt-menu-${group==='Produção'?'production':group==='Logística'?'logistics':'admin'}" data-mt-view="${id}" title="${label}" aria-current="${state.adminView===id?'page':'false'}">${mtIcon(icon)}<span>${label}</span></button>`).join('')}</div>`).join('')}`;
+  const areaIcons={admin:'settings',production:'register',logistics:'receive'};
+  const groupKeys=['admin','production','logistics'];
+  const activeView=state.adminView||'relatorio';
+  const activeArea=groupKeys[mtMenu.findIndex(([,items])=>items.some(([id])=>id===activeView))];
+  if(state.mtOpenArea===undefined)state.mtOpenArea=activeArea;
+  aside.innerHTML=`<div class="mt-sidebar-head"><strong>Menu</strong><button type="button" id="mt-collapse" aria-label="Recolher menu" title="Recolher menu">${mtIcon('collapse')}${mtIcon('expand')}</button></div>${mtMenu.map(([group,items],i)=>{
+    const key=groupKeys[i],open=state.mtOpenArea===key;
+    return `<div class="mt-menu-group mt-group-${key}"><button type="button" class="mt-menu-area mt-menu-${key}${activeArea===key?' active':''}" data-mt-area="${key}" aria-label="${group}${activeArea===key?' (área atual)':''}" ${activeArea===key?'aria-current="true"':''} title="${group}" aria-expanded="${open}" aria-controls="mt-area-${key}">${mtIcon(areaIcons[key])}<span>${group}</span><span class="mt-menu-chevron">${mtIcon('chevron-right')}</span></button><div class="mt-menu-choices" id="mt-area-${key}" ${open?'':'hidden'}>${items.filter(([id])=>id!=='integracao'||state.user?.integrationAllowed).map(([id,label,icon])=>`<button type="button" class="mt-menu-item ${activeView===id?'active':''} mt-menu-${key}" data-mt-view="${id}" title="${label}" aria-label="${label}" aria-current="${activeView===id?'page':'false'}">${mtIcon(icon)}<span>${label}</span></button>`).join('')}</div></div>`;
+  }).join('')}`;
+  const areaButtons=[...aside.querySelectorAll('[data-mt-area]')];
+  for(const button of areaButtons)button.onclick=()=>{
+    const key=button.dataset.mtArea;
+    state.mtOpenArea=state.mtOpenArea===key?null:key;
+    for(const control of areaButtons){
+      const expanded=control.dataset.mtArea===state.mtOpenArea;
+      control.setAttribute('aria-expanded',String(expanded));
+      aside.querySelector('#'+control.getAttribute('aria-controls')).hidden=!expanded;
+    }
+  };
   const main=document.createElement('div');main.className='mt-admin-content';
   while(nav.nextSibling)main.append(nav.nextSibling);
   nav.replaceWith(page);page.append(aside,main);
@@ -499,7 +524,7 @@ const mtResponsiveLogistics=logistics;
 logistics=function(){mtResponsiveLogistics();if(state.logisticsView!=='avulsos')return;const card=document.querySelector('.shell>.card');if(card){card.outerHTML=mtAvulsoGroups();mtWireAvulsoGroups(logistics)}};
 const mtResponsiveAdmin=admin;
 admin=function(){
- const requested=state.adminView;const avulsos=requested==='receber-avulsos';if(avulsos)state.adminView='receber';
+ const requested=state.adminView||'relatorio';const avulsos=requested==='receber-avulsos';if(avulsos)state.adminView='receber';
  mtCloseDrawer(false);mtResponsiveAdmin();state.adminView=requested;
  const main=document.querySelector('.mt-admin-content');if(!main)return;
  if(requested==='avulso'){main.innerHTML=mtProductionAvulsos(true);mtWireProductionAvulsos()}
@@ -515,7 +540,7 @@ betaWireReceipt=function(){
  const canvas=document.querySelector('#signature'),observation=document.querySelector('#observation');if(!canvas)return;
  const snapshot=()=>{state.receiptDraft={observation:observation?.value||'',signature:canvas.dataset.signed?canvas.toDataURL():null}};
  const draft=state.receiptDraft;
- if(draft){if(observation)observation.value=draft.observation;const confirm=document.querySelector('#confirm');if(draft.signature){canvas.dataset.signed='1';const image=new Image();image.onload=()=>{if(canvas.isConnected)canvas.getContext('2d').drawImage(image,0,0)};image.src=draft.signature;if(confirm)confirm.disabled=!((state.batch||[]).length+(state.batchPartials||[]).length)}}
+ if(draft){if(observation)observation.value=draft.observation;const confirm=document.querySelector('#confirm');if(draft.signature){canvas.dataset.signed='1';const image=new Image();image.onload=()=>{if(canvas.isConnected)canvas.getContext('2d').drawImage(image,0,0)};image.src=draft.signature;if(confirm)confirm.disabled=!((state.batch||[]).length+(state.batchPartials||[]).length+(state.batchDamages||[]).length)}}
  observation?.addEventListener('input',snapshot);canvas.addEventListener('pointerup',snapshot);canvas.addEventListener('pointerleave',snapshot);document.querySelector('#clear')?.addEventListener('click',snapshot);
 };
 
@@ -531,7 +556,7 @@ window.fetch=async function(resource,options={}){
 function mtApplyLive(){
  if(!mtLivePending||document.visibilityState!=='visible'||document.querySelector('.modal,.mt-busy,.mt-mobile-open'))return;
  const snapshot=mtLivePending;mtLivePending=null;
- const liveKeys=['pallets','partials','receipts','summary','productCatalog','productLines','defaultProductColor'];
+ const liveKeys=['pallets','partials','receipts','summary','productCatalog','productLines','defaultProductColor','damageQueue','damageReasons'];
  for(const key of liveKeys)if(key in snapshot)state[key]=snapshot[key];
  const summaryElement=app.querySelector('.movement-summary');if(summaryElement)summaryElement.outerHTML=cards();
  const pendingTable=app.querySelector('.mt-pending-wrapper');if(pendingTable)pendingTable.outerHTML=table(state.pallets.filter(item=>item.status==='PRONTO'),true);
@@ -568,7 +593,7 @@ new MutationObserver(()=>{if(mtLivePending)mtApplyLive()}).observe(document.body
 const mtCodeReportGroups=reportGroups;
 reportGroups=function(){return mtCodeReportGroups().map(receipt=>({...receipt,pallets:receipt.pallets.map(item=>({...item,product:mtProductDetails(item).name})),partials:receipt.partials.map(item=>({...item,product:mtProductDetails(item).name}))}))};
 const mtCodeDecorateBatch=mtDecorateBatch;
-mtDecorateBatch=function(){mtCodeDecorateBatch();const list=app.querySelector('.card.span-7 .scanlist');if(!list)return;const selected=new Set(state.batch||[]),pendingGroups=new Map();for(const item of state.pallets||[]){if(item.status==='PRONTO'&&item.mixedPalletId&&selected.has(item.id))pendingGroups.set(item.mixedPalletId,(state.pallets||[]).filter(p=>p.status==='PRONTO'&&p.mixedPalletId===item.mixedPalletId&&!selected.has(p.id)).length)}let hint=list.parentElement.querySelector('.mt-mixed-scan-hint');if(pendingGroups.size){if(!hint){hint=document.createElement('p');hint.className='mt-mixed-scan-hint';list.after(hint)}const missing=[...pendingGroups.values()].reduce((a,b)=>a+b,0);hint.textContent=missing?`Palete misto: faltam ${missing} QR Code(s). Leia todos os produtos antes de confirmar.`:'Todos os QR Codes dos paletes mistos adicionados foram lidos.'}else hint?.remove();const chosen=(state.batch||[]).map(id=>(state.pallets||[]).find(item=>item.id===id&&item.status==='PRONTO')).filter(Boolean);list.querySelectorAll(':scope>li').forEach((row,index)=>{const item=chosen[index];if(!item)return;const details=mtProductDetails(item),button=row.querySelector('button');row.replaceChildren();row.insertAdjacentHTML('beforeend',mtProductImage({...item,productCode:details.code})+`<span><strong>${esc(details.name)}</strong><small class="small" style="display:block">Cód: ${details.code??'—'} · OP ${esc(mtOpNumber(item.op))} · ${fmt(item.quantity)} un.${item.mixedPalletId?' · Palete misto':''}</small></span>`);if(button)row.append(button)})};
+mtDecorateBatch=function(){mtCodeDecorateBatch();const list=app.querySelector('.card.span-7 .scanlist');if(!list)return;const selected=new Set(state.batch||[]),pendingGroups=new Map();for(const item of state.pallets||[]){if(item.status==='PRONTO'&&item.mixedPalletId&&selected.has(item.id))pendingGroups.set(item.mixedPalletId,(state.pallets||[]).filter(p=>p.status==='PRONTO'&&p.mixedPalletId===item.mixedPalletId&&!selected.has(p.id)).length)}let hint=list.parentElement.querySelector('.mt-mixed-scan-hint');if(pendingGroups.size){if(!hint){hint=document.createElement('p');hint.className='mt-mixed-scan-hint';list.after(hint)}const missing=[...pendingGroups.values()].reduce((a,b)=>a+b,0);hint.textContent=missing?`Palete misto: faltam ${missing} QR Code(s). Leia todos os produtos antes de confirmar.`:'Todos os QR Codes dos paletes mistos adicionados foram lidos.'}else hint?.remove();const chosen=(state.batch||[]).map(id=>(state.pallets||[]).find(item=>item.id===id&&item.status==='PRONTO')).filter(Boolean);list.querySelectorAll(':scope>li').forEach((row,index)=>{const item=chosen[index];if(!item)return;const details=mtProductDetails(item),button=row.querySelector('button');row.replaceChildren();row.insertAdjacentHTML('beforeend',mtProductImage({...item,productCode:details.code})+`<span><strong>${esc(details.name)}</strong><small class="small" style="display:block">Cód: ${details.code??'—'} · OP ${esc(mtOpNumber(item.op))} · ${fmt(item.quantity)} und${item.mixedPalletId?' · Palete misto':''}</small></span>`);if(button)row.append(button)})};
 
 
 // Paletes mistos mantêm cada QR e registro original; o identificador agrupa o palete físico.
@@ -593,10 +618,6 @@ app.addEventListener('click',async event=>{
  if(button.matches('.mt-mix-confirm')){if(mtMergeSelection.size<2)return;if(!await mtConfirmAction('Confirma que os paletes selecionados estão juntos fisicamente em um único palete?'))return;try{await api('/public/pallets/merge',{method:'POST',body:JSON.stringify({ids:[...mtMergeSelection]})});mtMerging=false;mtMergeSelection.clear();state.feedback={text:'Paletes mesclados com sucesso.'};await load()}catch(error){msg(error.message,true)}return}
  if(button.matches('.mt-unmerge')){if(!await mtConfirmAction('Desfazer a mesclagem e voltar a listar os itens como paletes individuais?'))return;try{await api('/public/pallets/unmerge',{method:'POST',body:JSON.stringify({mixedPalletId:button.dataset.group})});state.feedback={text:'Mesclagem desfeita com sucesso.'};await load()}catch(error){msg(error.message,true)}}
 });
-
-load();
-
-
 
 async function mtIntegration(card){
  try{const c=await api('/admin/integration');if(!card.isConnected)return;card.innerHTML=`<h2>Integração</h2><form id="integration-form" class="form"><section class="settings-section"><h3>Discord</h3><label>Webhook do Discord<input name="webhook" type="password" autocomplete="new-password" placeholder="${c.webhookConfigured?'Configurado · preencha para substituir':'Informe o webhook'}"></label><p class="small">Os dias e horários dos relatórios continuam em Configurações.</p><button type="button" id="integration-discord-test" class="secondary">Enviar teste</button></section><section class="settings-section"><h3>Endereço do sistema</h3><label>Endereço do servidor<input name="host" value="${esc(c.host||'localhost')}" required></label><p class="small">A alteração é salva para configuração: aplicar um novo endereço HTTPS exige ajuste e recriação do serviço Caddy.</p><button type="button" id="integration-cert" class="secondary">Baixar certificado público</button></section><section class="settings-section"><h3>Conexão com Sankhya</h3><label>Ambiente<select name="ambiente"><option value="sandbox" ${c.ambiente==='sandbox'?'selected':''}>Sandbox</option><option value="producao" ${c.ambiente==='producao'?'selected':''}>Produção</option></select></label><label>Client ID<input name="clientId" autocomplete="off" placeholder="${c.clientIdConfigured?'Configurado · preencha para substituir':'Informe o Client ID'}"></label><label>Client Secret<input name="clientSecret" type="password" autocomplete="new-password" placeholder="${c.secretConfigured?'Configurado · preencha para substituir':'Informe o Client Secret'}"></label><label>Token da integração<input name="token" type="password" autocomplete="new-password" placeholder="${c.tokenConfigured?'Configurado · preencha para substituir':'Informe o token'}"></label><p class="small">As credenciais são armazenadas no servidor sem criptografia.</p></section><section class="settings-section"><h3>Controle de acessos</h3><p class="small">Usuários autorizados a acessar esta aba.</p><div id="integration-access" class="mt-access-list">${c.access.map(code=>{const u=c.accessUsers?.[String(code)]||{};return `<label class="mt-access-row"><input class="mt-product-select integration-select" type="checkbox" value="${code}"><span><strong>${esc(u.name||'Nome indisponível')}</strong><small>Cód. ${esc(code)} · ${esc(u.group||'Sem grupo informado')}</small></span></label>`}).join('')}</div><div class="mt-access-actions"><span id="integration-remove-count">0 selecionados</span><button type="button" id="integration-remove-selected" class="danger" disabled>Remover selecionados</button><button type="button" id="integration-add" class="secondary">Adicionar usuários</button></div></section><div class="actions"><button>Salvar integração</button></div></form>`;

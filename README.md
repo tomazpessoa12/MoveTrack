@@ -9,7 +9,7 @@
 
 Aplicação web desenvolvida para digitalizar o controle de transferência de produtos acabados entre a fábrica e o galpão de armazenagem da Melodia Pet.
 
-**Versão atual:** `v1.8.0` · Consulte o histórico em [CHANGELOG.md](CHANGELOG.md).
+**Versão atual:** `v1.9.3` · Consulte o histórico em [CHANGELOG.md](CHANGELOG.md).
 
 ## O desafio
 
@@ -156,3 +156,7 @@ A integração consulta produtos ativos do segmento MELODIAPET e códigos de bar
 ## Login administrativo e integrações (v1.8.0)
 
 O acesso ao Admin utiliza usuário e senha do Sankhya Om. Inicialmente somente o código 96 pode administrar a aba Integração; outros usuários podem ser autorizados na própria aba. A primeira conexão pode utilizar as credenciais `SANKHYA_*` no `.env` já existente. Os ajustes na aba Integração são persistidos em `data/integration-test.json` e passam a ter prioridade; nesse momento as credenciais ficam sem criptografia, portanto a pasta de dados precisa ter acesso restrito. Alterações ao endereço salvo não alteram automaticamente o Caddy: o `APP_HOST` do Compose e o serviço HTTPS ainda precisam ser configurados no servidor. O certificado público da CA local fica disponível para download na aba Integração após a instalação subir.
+
+## Fluxo de avarias
+
+A Logística registra as avarias por código de barras, a Produção coleta e reprocessa as unidades, e a Logística confirma o recebimento. O Admin acompanha os saldos e as datas de entrada de cada etapa no Monitor de Avarias e consulta o histórico no Relatório de Avarias.

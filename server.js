@@ -11,6 +11,8 @@ let catalogSyncRunning=false;
 const {physicalCount,mix,unmix,requireSeparate,checkReceipt}=require('./mixed-pallets');
 const {digestText}=require('./discord-digest');
 const {createMonthlyScheduler}=require('./monthly-report');
+const damage = require('./damage-workflow');
+const DAMAGE_REASONS = ['Embalagem rasgada ou furada','Embalagem aberta ou com falha de selagem','Embalagem amassada ou deformada','Produto com vazamento','Embalagem suja ou molhada','Etiqueta ou identificação danificada','Outro'];
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
@@ -49,10 +51,10 @@ function seed() {
     pallets: [], partials: [], receipts: [], products: INITIAL_PRODUCTS, resetRequests: [], settings: { discordWebhook: '', discordHour: '18:00', discordDays: [1,2,3,4,5], lastDiscordDigest: '', monthlyReportEnabled:true, monthlyReportDay:1, monthlyReportHour:'07:00', monthlyReportEnabledAt:now(), defaultProductColor:'#001834', productLines: [{name:'BIOAVIS BITS',match:'BIOAVIS BITS',color:'#17341E'},{name:'BIOAVIS MIX',match:'BIOAVIS MIX',color:'#2E2B62'},{name:'M1X SEED',match:'M1X SEED',color:'#FFCD10'},{name:'HPRO',match:'HPRO',color:'#E2752A'},{name:'ZOOPRIME',match:'ZOOPRIME',color:'#2C2B26'}] }
   };
 }
-function defaultSettings() { return seed().settings; }
-function normalizeSettings(settings = {}) { const defaults = defaultSettings(); return { ...defaults, ...settings, productLines: settings.productLines || defaults.productLines, defaultProductColor: settings.defaultProductColor || defaults.defaultProductColor }; }
+function defaultSettings() { return { ...seed().settings, damageReasons: DAMAGE_REASONS.slice() }; }
+function normalizeSettings(settings = {}) { const defaults = defaultSettings(); return { ...defaults, ...settings, damageReasons: Array.isArray(settings.damageReasons) ? settings.damageReasons : DAMAGE_REASONS.slice(), productLines: settings.productLines || defaults.productLines, defaultProductColor: settings.defaultProductColor || defaults.defaultProductColor }; }
 function readSettingsBackup() { try { return normalizeSettings(JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'))); } catch { return null; } }
-function readData() { if (!fs.existsSync(DATA_FILE)) { const data = seed(); data.settings = readSettingsBackup() || data.settings; writeData(data); return data; } const data=JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));const missingMonthlyStart=!data.settings?.monthlyReportEnabledAt;data.settings=normalizeSettings(data.settings||readSettingsBackup()||{});if(!Array.isArray(data.products))data.products=INITIAL_PRODUCTS.map(product=>({...product}));if(restoreProductCodes(data)||missingMonthlyStart)writeData(data);return data; }
+function readData() { if (!fs.existsSync(DATA_FILE)) { const data = seed(); data.settings = readSettingsBackup() || normalizeSettings(data.settings); writeData(data); return data; } const data=JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));const missingMonthlyStart=!data.settings?.monthlyReportEnabledAt;data.settings=normalizeSettings(data.settings||readSettingsBackup()||{});if(!Array.isArray(data.products))data.products=INITIAL_PRODUCTS.map(product=>({...product}));if(restoreProductCodes(data)||missingMonthlyStart)writeData(data);return data; }
 function writeData(data) { fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true }); fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2)); fs.writeFileSync(SETTINGS_FILE, JSON.stringify(normalizeSettings(data.settings), null, 2)); }
 function monthlySettings(current,input){
  if(input.monthlyReportEnabled===undefined)return{};
@@ -71,8 +73,9 @@ function tokenUser(req,data){
  // Local administrative sessions from versions before 1.8.0 cannot bypass Sankhya login.
  sessions.delete(key);saveSessions();return null;
 }
+function damageQueue(data){return (data.damages||[]).filter(d=>d.damaged||d.processing||d.available).map(({product,productCode,barcode,damaged,processing,available})=>({product,productCode,barcode,damaged,processing,available}))}
 function sendLive(req,res,data,admin=false){
- const snapshot={pallets:data.pallets,partials:data.partials||[],receipts:admin?data.receipts:undefined,summary:summary(data),productCatalog:data.products.filter(item=>item.active).map(({code,name})=>({code,name})),productLines:data.settings.productLines||[],defaultProductColor:data.settings.defaultProductColor||'#001834'};
+ const snapshot={pallets:data.pallets,partials:data.partials||[],receipts:admin?data.receipts:undefined,summary:summary(data),damageQueue:damageQueue(data),damageReasons:data.settings.damageReasons,productCatalog:data.products.filter(item=>item.active).map(({code,name})=>({code,name})),productLines:data.settings.productLines||[],defaultProductColor:data.settings.defaultProductColor||'#001834'};
  const payload=JSON.stringify(snapshot),etag='"'+crypto.createHash('sha256').update(payload).digest('hex')+'"';
  const headers={'ETag':etag,'Cache-Control':'private, no-cache','Vary':'Authorization','Content-Type':'application/json; charset=utf-8'};
  if(req.headers['if-none-match']===etag){res.writeHead(304,headers);return res.end()}
@@ -94,7 +97,7 @@ function allowReregister(data, id) {
   return true;
 }
 function summary(data){const items=pending(data),partials=(data.partials||[]).filter(item=>item.status==='PENDENTE'),groups=new Map();for(const item of [...items,...partials]){const details=productDetails(data,item),key=details.code?'code:'+details.code:'name:'+details.name;const row=groups.get(key)||{product:details.name,productCode:details.code,quantity:0};row.quantity+=Number(item.quantity);groups.set(key,row)}return{pallets:physicalCount(items),partials:partials.length,products:[...groups.values()].sort((a,b)=>a.product.localeCompare(b.product,'pt-BR'))}}
-async function sendDiscord(data) { if (!data.settings.discordWebhook) return; const result = await fetch(data.settings.discordWebhook, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: digestText(data) }) }); if (!result.ok) throw new Error('Webhook recusado pelo Discord'); }
+async function sendDiscord(data) { if (process.env.MOVETRACK_TEST_LOCAL==='1') throw Error('Envio ao Discord desativado no ambiente local de teste.'); if (!data.settings.discordWebhook) return; const result = await fetch(data.settings.discordWebhook, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: digestText(data) }) }); if (!result.ok) throw new Error('Webhook recusado pelo Discord'); }
 function parseCode(code) {
   const value = String(code || '').trim();
   if (value.startsWith('{')) { const x = JSON.parse(value); return { id: x.id, product: x.product, productCode: x.productCode ?? x.codprod, op: String(x.op), quantity: Number(x.quantity) }; }
@@ -164,7 +167,28 @@ const server = http.createServer(async (req, res) => {
     if(req.method==='POST'&&url.pathname==='/api/logout'){sessions.delete(sessionKey((req.headers.authorization||'').replace('Bearer ','')));saveSessions();return send(res,200,{ok:true})}
     if (req.method === 'POST' && url.pathname === '/api/reset-request') { const b = await body(req); const u = data.users.find(x => x.username.toLowerCase() === String(b.username || '').toLowerCase()); if (u) { data.resetRequests = data.resetRequests.filter(x => x.userId !== u.id); data.resetRequests.push({ id: crypto.randomUUID(), userId: u.id, requestedAt: now() }); writeData(data); } return send(res, 200, { ok: true }); }
     if(req.method==='GET'&&url.pathname==='/api/public/live')return sendLive(req,res,data);
-    if (req.method === 'GET' && url.pathname === '/api/public/bootstrap') return send(res, 200, { pallets: data.pallets, partials:data.partials||[], receipts: data.receipts, summary: summary(data), productCatalog: data.products.filter(item=>item.active).map(({code,name})=>({code,name})), productLines: data.settings.productLines || [], defaultProductColor: data.settings.defaultProductColor || '#001834' });
+    if (req.method === 'GET' && url.pathname === '/api/public/bootstrap') return send(res, 200, { pallets: data.pallets, partials:data.partials||[], damageQueue:damageQueue(data), damageReasons:data.settings.damageReasons, summary: summary(data), productCatalog: data.products.filter(item=>item.active).map(({code,name,barcode,brand})=>({code,name,barcode,brand})), productLines: data.settings.productLines || [], defaultProductColor: data.settings.defaultProductColor || '#001834' });
+    if(req.method==='POST' && url.pathname==='/api/public/damages/lookup'){
+      const b=await body(req);data=readData();const barcode=String(b.barcode||'').trim();
+      const p=barcode&&data.products.find(p=>p.active&&String(p.barcode||'')===barcode);
+      if(!p)throw Error('Produto ativo não encontrado no catálogo.');
+      return send(res,200,{product:{code:p.code,name:p.name,brand:p.brand,barcode}});
+    }
+    if(req.method==='POST' && url.pathname==='/api/public/damages') {
+      const b=await body(req);data=readData();data.damages=data.damages||[];
+      const barcode=String(b.barcode||'').trim();
+      const matches=data.products.filter(p=>barcode && p.active && String(p.barcode||'')===barcode);
+      if(matches.length!==1)throw Error(matches.length?'Código de barras associado a mais de um produto.':'Produto não encontrado no catálogo.');
+      const item=damage.register(data.damages,{product:matches[0],quantity:b.quantity,reason:b.reason,observation:b.observation},data.settings.damageReasons);
+      writeData(data);return send(res,201,{damage:item});
+    }
+    if(req.method==='POST' && ['/api/public/damages/collect','/api/public/damages/reprocess'].includes(url.pathname)) {
+      const b=await body(req);data=readData();data.damages=data.damages||[];
+      const code=damage.resolvePendingCode(data.damages,b.barcode,url.pathname.endsWith('/collect')?'damaged':'processing');
+      if(url.pathname.endsWith('/collect'))damage.collect(data.damages,code,b.quantity);
+      else damage.reprocess(data.damages,code,b.quantity);
+      writeData(data);return send(res,200,{ok:true});
+    }
     if(req.method==='POST'&&url.pathname==='/api/public/pallets/merge'){const b=await body(req),fresh=readData();const mixedPalletId=mix(fresh,b.ids);writeData(fresh);return send(res,200,{mixedPalletId})}
     if(req.method==='POST'&&url.pathname==='/api/public/pallets/unmerge'){const b=await body(req),fresh=readData();if(typeof b.mixedPalletId!=='string')throw Error('Palete misto inválido.');unmix(fresh,b.mixedPalletId);writeData(fresh);return send(res,200,{ok:true})}
     if (req.method === 'POST' && url.pathname === '/api/public/register') {
@@ -175,10 +199,44 @@ const server = http.createServer(async (req, res) => {
     if(req.method==='POST'&&url.pathname==='/api/public/partials'){const b=await body(req);data=readData();const p=data.pallets.find(x=>x.id===b.id&&x.status==='PRONTO'),q=Number(b.quantity);if(!p||!Number.isFinite(q)||q<=0||q>Number(p.quantity))throw new Error('Quantidade inválida para retirada parcial.');requireSeparate(p);p.quantity-=q;if(p.quantity===0)p.status='ESGOTADO';const item={id:'AV-'+crypto.randomUUID().slice(0,8).toUpperCase(),sourcePalletId:p.id,product:p.product,productCode:p.productCode,op:p.op,quantity:q,reason:'Adiantamento',createdAt:now(),status:'PENDENTE'};data.partials.unshift(item);writeData(data);return send(res,201,{partial:item,pallet:p});}
     if(req.method==='POST'&&/^\/api\/public\/partials\/[^/]+\/return$/.test(url.pathname)){const b=await body(req);data=readData();const id=decodeURIComponent(url.pathname.split('/')[4]),item=(data.partials||[]).find(x=>x.id===id&&x.status==='PENDENTE'),q=Number(b.quantity);if(!item||!Number.isFinite(q)||q<=0||q>Number(item.quantity))throw new Error('Quantidade inválida para devolução.');const pallet=data.pallets.find(x=>x.id===item.sourcePalletId);if(!pallet)throw new Error('Palete de origem não encontrado.');requireSeparate(pallet);item.quantity-=q;if(item.quantity===0){item.status='DEVOLVIDO';item.returnedAt=now()}pallet.quantity=Number(pallet.quantity)+q;if(pallet.status!=='CANCELADO')pallet.status='PRONTO';writeData(data);return send(res,200,{partial:item,pallet,returned:q});}
     if (req.method === 'POST' && url.pathname === '/api/public/cancel') { const b = await body(req); data=readData(); const p = data.pallets.find(x => x.id === b.id && x.status === 'PRONTO'); if (!p) return send(res, 404, { error: 'Palete pendente não encontrado.' }); requireSeparate(p);p.status='CANCELADO';p.cancelledAt=now();p.cancelledBy='Produção';p.cancelReason=String(b.reason||'').trim();writeData(data);return send(res,200,{pallet:p}); }
-    if (req.method === 'POST' && url.pathname === '/api/public/receipts') { const b=await body(req);data=readData();const ids=[...new Set(b.ids||[])],partialIds=[...new Set(b.partialIds||[])];if((!ids.length&&!partialIds.length)||!b.signature)throw new Error('Inclua itens e assinatura.');const pallets=ids.map(id=>data.pallets.find(p=>p.id===id)),partials=partialIds.map(id=>(data.partials||[]).find(p=>p.id===id));if(pallets.some(p=>!p||p.status!=='PRONTO')||partials.some(p=>!p||p.status!=='PENDENTE'))throw new Error('Há item inexistente ou já recebido.');checkReceipt(data,ids);const receipt={id:crypto.randomUUID(),palletIds:ids,partialIds,receivedAt:now(),receivedBy:'Assinatura digital',observation:String(b.observation||'').trim(),signature:b.signature};pallets.forEach(p=>{p.status='RECEBIDO';p.receiptId=receipt.id});partials.forEach(p=>{p.status='RECEBIDO';p.receiptId=receipt.id});data.receipts.unshift(receipt);writeData(data);return send(res,201,{receipt}); }
+    if (req.method === 'POST' && url.pathname === '/api/public/receipts') {
+      const b=await body(req);data=readData();const ids=[...new Set(b.ids||[])], partialIds=[...new Set(b.partialIds||[])];
+      const damageItems=Array.isArray(b.damageItems)?b.damageItems:[];
+      if(damageItems.length&&!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(String(b.signature||'')))throw Error('Inclua uma assinatura válida.');
+      if((!ids.length&&!partialIds.length&&!damageItems.length)||!b.signature)throw new Error('Inclua itens e assinatura.');
+      const pallets=ids.map(id=>data.pallets.find(p=>p.id===id)),partials=partialIds.map(id=>(data.partials||[]).find(p=>p.id===id));
+      if(pallets.some(p=>!p||p.status!=='PRONTO')||partials.some(p=>!p||p.status!=='PENDENTE'))throw new Error('Há item inexistente ou já recebido.');
+      checkReceipt(data,ids);
+      const seen=new Set(), receiptId=crypto.randomUUID(); data.damages=data.damages||[];
+      for(const item of damageItems){
+        const barcode=String(item.barcode||'').trim();if(!barcode||seen.has(barcode))throw Error('Código de barras repetido ou inválido.');seen.add(barcode);
+        const code=damage.resolvePendingCode(data.damages,barcode,'available');
+        const entry=data.damages.find(d=>String(d.productCode)===String(code)&&d.available>0);
+        damage.receive(data.damages,code,item.quantity,receiptId);
+        item.product=entry.product;item.productCode=entry.productCode;
+      }
+      const receipt={id:receiptId,palletIds:ids,partialIds,damageItems:damageItems.map(item=>({barcode:String(item.barcode).trim(),quantity:Number(item.quantity),product:item.product,productCode:item.productCode})),receivedAt:now(),receivedBy:'Assinatura digital',observation:String(b.observation||'').trim(),signature:b.signature};
+      pallets.forEach(p=>{p.status='RECEBIDO';p.receiptId=receipt.id});partials.forEach(p=>{p.status='RECEBIDO';p.receiptId=receipt.id});data.receipts.unshift(receipt);writeData(data);return send(res,201,{receipt});
+    }
+
     const user = tokenUser(req, data); if (!user) return send(res, 401, { error: 'Sessão expirada. Entre novamente.' });
     if(req.method==='GET'&&url.pathname==='/api/live')return sendLive(req,res,data,true);
-    if (req.method === 'GET' && url.pathname === '/api/bootstrap') return send(res, 200, { user: publicUser(user), pallets: data.pallets, partials:data.partials||[], receipts: data.receipts, summary: summary(data), products: can(user, ['Administrador']) ? data.products : undefined, settings: can(user, ['Administrador']) ? {...data.settings,discordWebhook:undefined} : undefined, users: can(user, ['Administrador']) ? data.users.map(publicUser) : undefined, resetRequests: can(user, ['Administrador']) ? data.resetRequests : undefined });
+    if (req.method === 'GET' && url.pathname === '/api/bootstrap') return send(res, 200, { user: publicUser(user), pallets: data.pallets, partials:data.partials||[], damageQueue:damageQueue(data), damageReasons:data.settings.damageReasons, receipts: data.receipts, summary: summary(data), products: can(user, ['Administrador']) ? data.products : undefined, settings: can(user, ['Administrador']) ? {...data.settings,discordWebhook:undefined} : undefined, users: can(user, ['Administrador']) ? data.users.map(publicUser) : undefined, resetRequests: can(user, ['Administrador']) ? data.resetRequests : undefined });
+    if(req.method==='POST' && url.pathname==='/api/admin/damage-reasons') {
+      const b=await body(req);
+      if(!Array.isArray(b.reasons)||!b.reasons.length||b.reasons.length>100)throw Error('Informe entre 1 e 100 motivos.');
+      const reasons=b.reasons.map(s=>String(s).trim());
+      if(reasons.some(s=>!s||s.length>120)||new Set(reasons.map(s=>s.toLocaleLowerCase('pt-BR'))).size!==reasons.length)throw Error('Existem motivos vazios, repetidos ou muito longos.');
+      data=readData();data.settings.damageReasons=reasons;writeData(data);return send(res,200,{reasons});
+    }
+    if(req.method==='GET' && url.pathname==='/api/admin/damages/monitor') {
+      if(!can(user,['Administrador']))return send(res,403,{error:'Acesso restrito ao Admin.'});
+      res.setHeader('Cache-Control','no-store');
+      return send(res,200,damage.monitor(data.damages||[]));
+    }
+    if(req.method==='POST' && url.pathname==='/api/admin/damages/report') {
+      const filters=await body(req);data=readData();const report=damage.report(data.damages||[],filters);return send(res,200,{...report,options:damage.reportOptions(data.damages||[])});
+    }
     if(url.pathname.startsWith('/api/admin/integration')){
       if(!user.integrationAllowed)return send(res,403,{error:'Acesso restrito à integração.'});
       const c=integration.read();
@@ -192,14 +250,14 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/products') {
       if (!can(user, ['Administrador'])) return send(res, 403, { error: 'Sem permissão.' });
-      const input=await body(req),product = productInput(input);
+      const input=await body(req),product = productInput(input);data=readData();
       const previous=Number(input.originalCode);
       if (previous && !data.products.some(item=>item.code===previous)) throw new Error('Produto original não encontrado.');
       if (previous && previous!==product.code && data.products.some(item=>item.code===product.code)) throw new Error('Já existe um produto com o novo código.');
       const existing=previous && previous!==product.code?data.products.filter(item=>item.code!==previous):data.products;
       const result = mergeProducts(existing, [product]);
       data.products = result.products;
-      if(previous && previous!==product.code){for(const item of [...data.pallets,...(data.partials||[])])if(item.productCode===previous)item.productCode=product.code}
+      if(previous && previous!==product.code){for(const item of [...data.pallets,...(data.partials||[]),...(data.damages||[])])if(item.productCode===previous)item.productCode=product.code}
       writeData(data);
       return send(res, 200, { product, created: result.created, updated: result.updated });
     }
@@ -222,7 +280,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/products/import') {
       if (!can(user, ['Administrador'])) return send(res, 403, { error: 'Sem permissão.' });
-      const input = await body(req);
+      const input = await body(req);data=readData();
       if (!Array.isArray(input.rows) || !input.rows.length || input.rows.length > 5000) throw new Error('Selecione uma planilha CSV com até 5.000 produtos.');
       const result = mergeProducts(data.products, input.rows.map(productInput));
       data.products = result.products; writeData(data);
@@ -230,7 +288,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'DELETE' && url.pathname === '/api/admin/products') {
       if (!can(user, ['Administrador'])) return send(res, 403, { error: 'Sem permissão.' });
-      const input=await body(req);
+      const input=await body(req);data=readData();
       const codes=[...new Set(input.codes||[])].map(Number);
       if (!codes.length || codes.length>5000 || codes.some(code=>!Number.isSafeInteger(code)||code<=0)) throw new Error('Selecione produtos válidos para excluir.');
       if (codes.some(code=>!data.products.some(product=>product.code===code))) throw new Error('Há um produto inexistente na seleção.');
@@ -254,12 +312,16 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/password') { const b = await body(req); if (!b.password || b.password.length < 10) throw new Error('A senha deve ter ao menos 10 caracteres.'); user.password = hash(b.password); user.forcePasswordChange = false; writeData(data); return send(res, 200, { ok: true }); }
     if (req.method === 'POST' && url.pathname === '/api/admin/users') { if (!can(user, ['Administrador'])) return send(res, 403, { error: 'Sem permissão.' }); const b = await body(req); if (!b.name || !b.username || !b.password || !['Produção','Logística','Administrador'].includes(b.sector)) throw new Error('Preencha nome, usuário, setor e senha.'); if (data.users.some(x => x.username.toLowerCase() === b.username.toLowerCase())) throw new Error('Este usuário já existe.'); data.users.push({ id: crypto.randomUUID(), name: b.name, sector: b.sector, username: b.username, password: hash(b.password), forcePasswordChange: true, active: true }); writeData(data); return send(res, 201, { ok: true }); }
     if (req.method === 'POST' && url.pathname === '/api/admin/reset') { if (!can(user, ['Administrador'])) return send(res, 403, { error: 'Sem permissão.' }); const b = await body(req); const target = data.users.find(x => x.id === b.userId); if (!target || !b.password || b.password.length < 10) throw new Error('Informe uma senha temporária de ao menos 10 caracteres.'); target.password = hash(b.password); target.forcePasswordChange = true; data.resetRequests = data.resetRequests.filter(x => x.userId !== target.id); writeData(data); return send(res, 200, { ok: true }); }
+    if(req.method==='POST'&&url.pathname==='/api/admin/damages/report.pdf'){
+      const filters=await body(req);const buffer=await require('./damage-pdf')(readData(),filters);
+      res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="MoveTrack-Avarias.pdf"'});return res.end(buffer);
+    }
     if(req.method==='POST'&&url.pathname==='/api/admin/report.pdf'){
       if(!can(user,['Administrador']))return send(res,403,{error:'Sem permissão.'});
       const options=await body(req),buffer=await monthlyPdf(data,{month:options.month,types:options.types,order:options.order});
       res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':`inline; filename="MoveTrack-Relatorio-${options.month}.pdf"`,'Cache-Control':'no-store'});return res.end(buffer);
     }
-    if (req.method === 'POST' && url.pathname === '/api/admin/settings') { if (!can(user, ['Administrador'])) return send(res, 403, { error: 'Sem permissão.' }); const b = await body(req); const monthly=monthlySettings(data.settings,b); if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(b.discordHour||''))) throw new Error('Informe o horário no formato 24h (HH:MM).'); Object.assign(data.settings,monthly);if(b.discordWebhook!==undefined&&user.integrationAllowed)data.settings.discordWebhook = String(b.discordWebhook || '').trim(); data.settings.discordHour = b.discordHour; data.settings.discordDays = (b.discordDays||[]).map(Number).filter(x=>Number.isInteger(x)&&x>=0&&x<=6);data.settings.defaultProductColor=/^#[0-9a-f]{6}$/i.test(String(b.defaultProductColor||''))?String(b.defaultProductColor):'#001834';data.settings.productLines=(b.productLines||[]).map(x=>({name:String(x.name||'').trim(),match:String(x.match||'').trim(),color:/^#[0-9a-f]{6}$/i.test(String(x.color||''))?String(x.color):data.settings.defaultProductColor})).filter(x=>x.name&&x.match); writeData(data); return send(res, 200, { ok: true }); }
+    if (req.method === 'POST' && url.pathname === '/api/admin/settings') { if (!can(user, ['Administrador'])) return send(res, 403, { error: 'Sem permissão.' }); const b = await body(req); data=readData(); const monthly=monthlySettings(data.settings,b); if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(b.discordHour||''))) throw new Error('Informe o horário no formato 24h (HH:MM).'); Object.assign(data.settings,monthly);if(b.discordWebhook!==undefined&&user.integrationAllowed)data.settings.discordWebhook = String(b.discordWebhook || '').trim(); data.settings.discordHour = b.discordHour; data.settings.discordDays = (b.discordDays||[]).map(Number).filter(x=>Number.isInteger(x)&&x>=0&&x<=6);data.settings.defaultProductColor=/^#[0-9a-f]{6}$/i.test(String(b.defaultProductColor||''))?String(b.defaultProductColor):'#001834';data.settings.productLines=(b.productLines||[]).map(x=>({name:String(x.name||'').trim(),match:String(x.match||'').trim(),color:/^#[0-9a-f]{6}$/i.test(String(x.color||''))?String(x.color):data.settings.defaultProductColor})).filter(x=>x.name&&x.match); writeData(data); return send(res, 200, { ok: true }); }
     if (req.method === 'POST' && url.pathname === '/api/admin/test-discord') { if (!can(user, ['Administrador'])) return send(res, 403, { error: 'Sem permissão.' }); await sendDiscord(data); return send(res, 200, { ok: true }); }
     return send(res, 404, { error: 'Rota não encontrada.' });
   } catch (error) { return send(res, 400, { error: error.message || 'Não foi possível concluir a operação.' }); }
@@ -267,7 +329,7 @@ const server = http.createServer(async (req, res) => {
 
 let dailyRunning=false;
 const monthlyScheduler=createMonthlyScheduler({readData,stateFile:path.join(path.dirname(DATA_FILE),'monthly-reports.json')});
-async function runMonthly(){try{await monthlyScheduler.tick()}catch{console.error('Discord: falha no envio do relatório mensal; nova tentativa em cinco minutos.')}}
+async function runMonthly(){if(process.env.MOVETRACK_TEST_LOCAL==='1')return;try{await monthlyScheduler.tick()}catch{console.error('Discord: falha no envio do relatório mensal; nova tentativa em cinco minutos.')}}
 setInterval(runMonthly,30000);runMonthly();
 setInterval(async () => {
   if(dailyRunning)return;dailyRunning=true;try{

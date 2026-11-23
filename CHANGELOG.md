@@ -1,5 +1,30 @@
 # Changelog
 
+## v1.9.3 — Navegação e ocorrências
+- Destaque da tela atual e da sua área no menu, independente da seção expandida.
+- Ícone digital, espaçamento e cards ajustados no Monitor de Avarias.
+- Ordenação das ocorrências pelo cabeçalho no Monitor e no Relatório de Avarias.
+- Abreviação de unidades padronizada como “und”, inclusive nos PDFs.
+
+## v1.9.2 — Monitor de Avarias
+- Monitor de coleta, reprocesso e recebimento com saldo e data de entrada na etapa.
+- Contadores de produtos diferentes e unidades em cada etapa de avarias.
+- Menu do Admin agrupado por área e ícones nos relatórios e nos cards de Recebimentos.
+- Top 5 de motivos, produtos e datas, com desempate pelo registro mais recente.
+- Guia de leitura de código de barras com moldura retangular e linha central.
+
+## v1.9.1 — Telas de avarias
+- Identificação por foto no formulário e nas listas, com cor e ícone próprios para cada etapa.
+- Formulário de registro compacto e observação maior, marcada como opcional.
+- Relatório de avarias com ícones, fotos, colunas de ocorrências e filtros em duas linhas no desktop.
+
+## v1.9.0 — Avarias
+- Registro por código de barras, coleta integral por produto e devolução parcial em ordem de registro.
+- Recebimento de avarias com os demais itens, usando a mesma assinatura e observação.
+- Espelho operacional no Admin com entrada manual, motivos configuráveis e relatório com filtros, gráficos e PDF.
+- Envio mensal de dois PDFs no Discord: recebimentos e avarias.
+
+
 ## v1.8.0 — 17/11/2026
 
 ### Melhorias
