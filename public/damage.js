@@ -1,12 +1,13 @@
 'use strict';
-const damageLabels={damaged:'Avariado · aguardando coleta',processing:'Aguardando reprocesso',available:'Avaria reprocessada · disponível para recebimento',received:'Recebido'};
+const damageLabels={damaged:'Avariado · aguardando coleta',processing:'Aguardando reprocesso',available:'Avaria reprocessada · disponível para recebimento',received:'Recebido',awaitingWriteoff:'Aguardando baixa',writtenOff:'Baixa confirmada'};
 const damageStages={
+  awaitingWriteoff:['Aguardando Baixa','Baixe no Sankhya antes de confirmar no MoveTrack.','trash-arrow-down'],
   damaged:['Avariado','Aguardando coleta','square-fragile'],
   processing:['Reprocesso','Aguardando reprocesso','clock-rotate-left'],
   available:['Avaria reprocessada','Disponível para recebimento','recycle']
 };
-const damageMetrics=[['damagedUnits','Unidades avariadas','square-fragile','damaged'],['awaitingCollection','Aguardando coleta','box-open','damaged'],['awaitingReprocessing','Aguardando reprocesso','clock-rotate-left','processing'],['awaitingReceipt','Disponíveis para recebimento','recycle','available'],['received','Recebidas','circle-check','received']];
-const damageProduct=(item,extra='')=>`<span class="damage-product ${extra}">${mtProductImage(item)}<span class="damage-product-copy"><strong>${esc(item.product)}</strong><small>Cód. ${esc(item.productCode)}</small></span></span>`;
+const damageMetrics=[['damagedUnits','Unidades avariadas','square-fragile','damaged'],['awaitingCollection','Aguardando coleta','box-open','damaged'],['awaitingReprocessing','Aguardando reprocesso','clock-rotate-left','processing'],['awaitingReceipt','Disponíveis para recebimento','recycle','available'],['received','Recebidas','circle-check','received'],['awaitingWriteoff','Aguardando baixa','trash-arrow-down','awaitingWriteoff'],['writtenOff','Baixas confirmadas','circle-check','writtenOff']];
+const damageProduct=(item,extra='')=>`<span class="damage-product ${extra}">${mtProductImage(item)}<span class="damage-product-copy"><strong>${esc(item.product)}</strong><small>Cód. ${esc(mtProductCode(item)??'—')}</small></span></span>`;
 function damageGroups(stage){
   const groups=new Map();
   for(const row of state.damageQueue||[]){
@@ -23,10 +24,10 @@ function damageStageCounts(groups){
 }
 function damageList(stage){
   const [heading,hint,icon]=damageStages[stage],groups=damageGroups(stage);
-  return `<section class="damage-stage damage-tone-${stage}"><header><span class="damage-stage-icon">${mtIcon(icon)}</span><div><h3>${heading}</h3><p>${hint}</p></div><div class="damage-stage-counts">${damageStageCounts(groups)}</div></header><ul class="damage-items damage-products" data-damage-stage="${stage}">${damageRows(groups)}</ul></section>`;
+  return `<section class="damage-stage damage-tone-${stage}"><header><span class="damage-stage-icon">${mtIcon(icon)}</span><div><h3>${heading}</h3><p>${hint}</p></div><div class="damage-stage-counts">${damageStageCounts(groups)}</div></header><ul class="damage-items damage-products" data-damage-stage="${stage}">${damageRows(groups,stage)}</ul></section>`;
 }
-function damageRows(groups){
-  return groups.map(d=>`<li>${damageProduct(d)}<strong class="damage-count">${fmt(d.quantity)} <small>und</small></strong></li>`).join('')||'<li class="small">Nenhum produto nesta etapa.</li>';
+function damageRows(groups,stage){
+  return groups.map(d=>`<li>${damageProduct(d)}<strong class="damage-count">${fmt(d.quantity)} <small>und</small></strong>${stage==='processing'?`<button type="button" class="secondary" data-writeoff-product="${esc(d.productCode)}">Não pode ser refeito</button>`:''}</li>`).join('')||'<li class="small">Nenhum produto nesta etapa.</li>';
 }
 function damageActions(mode){
   const actions=mode==='production'?[['collect','Coletar avarias'],['reprocess','Registrar reprocesso']]:mode==='register'?[['register','Registrar avaria']]:[['receive','Adicionar ao recebimento']];
@@ -38,6 +39,11 @@ function damagePage(mode){
 function damageBatch(){
   const rows=(state.batchDamages||[]).map(item=>`<li>${damageProduct(item)}<strong class="damage-count">${fmt(item.quantity)} <small>und</small></strong><button type="button" class="secondary" data-damage-remove="${esc(item.barcode)}">Retirar</button></li>`);
   return `<div class="damage-batch"><h3>Avarias no recebimento</h3><ul class="damage-items">${rows.join('')||'<li class="small">Nenhuma avaria incluída.</li>'}</ul></div>`;
+}
+function damageWriteoffPage(){
+  const rows=(state.damageQueue||[]).filter(d=>d.awaitingWriteoff>0);
+  const groups=damageGroups('awaitingWriteoff');
+  return `<section class="damage-stage damage-tone-awaitingWriteoff"><header><span class="damage-stage-icon">${mtIcon('trash-arrow-down')}</span><div><h3>Aguardando Baixa</h3><p>Baixe os itens no Sankhya antes de confirmar aqui.</p></div><div class="damage-stage-counts">${damageStageCounts(groups)}</div></header><ul class="damage-items damage-products">${rows.map(d=>`<li><label class="writeoff-option"><input type="checkbox" class="mt-product-select" data-writeoff-id="${esc(d.id)}" data-quantity="${d.awaitingWriteoff}">${damageProduct(d)}<strong class="damage-count">${fmt(d.awaitingWriteoff)} und</strong></label></li>`).join('')||'<li class="small">Nenhuma baixa pendente.</li>'}</ul><div class="actions"><button type="button" id="confirm-writeoff" disabled>Confirmar baixa</button></div></section>`;
 }
 const damagePost=(path,payload)=>api(path,{method:'POST',body:JSON.stringify(payload)});
 async function damageScan(action,value){
@@ -75,6 +81,28 @@ async function damageScan(action,value){
   }catch(error){msg(error.message,true)}
 }
 function damageWire(root){
+  root.querySelectorAll('[data-writeoff-product]').forEach(button=>button.onclick=async()=>{
+    const item=damageGroups('processing').find(d=>String(d.productCode)===button.dataset.writeoffProduct);if(!item)return;
+    const dialog=mtModal(`<h2>Não pode ser refeito</h2><p>${esc(item.product)} · ${fmt(item.quantity)} und em reprocesso</p><form class="form" data-writeoff-form><label>Quantidade para baixa<input name="quantity" type="number" min="1" max="${item.quantity}" step="1" required></label><p class="small">As unidades informadas seguem para a Logística, em Aguardando Baixa.</p><p class="damage-error" role="alert" hidden></p><div class="actions"><button type="button" class="secondary" data-close>Cancelar</button><button type="submit">Enviar para baixa</button></div></form>`);
+    const form=dialog.querySelector('form'),save=form.querySelector('[type=submit]');
+    form.onsubmit=async e=>{e.preventDefault();if(save.disabled)return;save.disabled=true;
+      try{await damagePost('/public/damages/writeoff/flag',{productCode:item.productCode,quantity:Number(form.elements.quantity.value)});mtCloseModal(dialog);state.feedback={text:'Unidades enviadas para baixa.'};await load()}
+      catch(error){const node=form.querySelector('[role=alert]');node.textContent=error.message;node.hidden=false;save.disabled=false}
+    };
+  });
+  const writeoff=root.querySelector('#confirm-writeoff');
+  if(writeoff){
+    const checks=[...root.querySelectorAll('[data-writeoff-id]')];
+    const selected=()=>checks.filter(input=>input.checked).map(input=>({id:input.dataset.writeoffId,quantity:Number(input.dataset.quantity)}));
+    checks.forEach(input=>input.onchange=()=>{writeoff.disabled=!selected().length});
+    writeoff.onclick=async()=>{
+      const items=selected();if(writeoff.disabled||!items.length)return;
+      writeoff.disabled=true;
+      try{if(!await mtConfirmAction(`Confirma que deu baixa no Sankhya em ${fmt(items.reduce((sum,row)=>sum+row.quantity,0))} und?`))return;
+        await damagePost('/public/damages/writeoff/confirm',{items});state.feedback={text:'Baixa confirmada no MoveTrack.'};await load();
+      }catch(error){msg(error.message,true)}finally{writeoff.disabled=!selected().length}
+    };
+  }
   root.querySelectorAll('[data-damage-scan]').forEach(b=>b.onclick=()=>camera(code=>damageScan(b.dataset.damageScan,code)));
   root.querySelectorAll('[data-damage-manual]').forEach(f=>f.onsubmit=e=>{e.preventDefault();damageScan(f.dataset.damageManual,new FormData(f).get('barcode'))});
   root.querySelectorAll('[data-damage-remove]').forEach(b=>b.onclick=()=>{
@@ -111,7 +139,8 @@ function damageOccurrence(r){
     </summary><div class="damage-occurrence-detail">
     <div class="damage-stage-badges">${Object.keys(damageLabels).filter(k=>r[k]).map(k=>`<span class="damage-tone-${k}">${mtIcon(damageStages[k]?.[2]||'circle-check')} ${damageLabels[k]} · <strong>${fmt(r[k])} und</strong></span>`).join('')}</div>
     ${r.observation?`<p><strong>Observação:</strong> ${esc(r.observation)}</p>`:''}
-    <h4>Histórico da ocorrência</h4><ul>${r.events.map(v=>`<li><strong>${esc(({REGISTRADO:'Registro da avaria',COLETADO:'Coleta',REPROCESSADO:'Reprocesso',RECEBIDO:'Recebimento'})[v.type]||v.type)}</strong> · ${fmt(v.quantity)} und <time datetime="${esc(v.at)}">${damageDateFormatter.format(new Date(v.at))}</time>${v.receiptId?'<small>Recibo '+esc(v.receiptId)+'</small>':''}</li>`).join('')}</ul></div></details>`;
+    <div class="actions">${r.awaitingWriteoff>0?`<button type="button" class="secondary" data-damage-admin="undo" data-id="${esc(r.id)}">Desfazer baixa pendente</button>`:''}<button type="button" class="danger" data-damage-admin="remove" data-id="${esc(r.id)}">Remover avaria</button></div>
+    <h4>Histórico da ocorrência</h4><ul>${r.events.map(v=>`<li><strong>${esc(({REGISTRADO:'Registro da avaria',COLETADO:'Coleta',REPROCESSADO:'Reprocesso',RECEBIDO:'Recebimento',SEM_REPROCESSO:'Enviada para baixa',BAIXA_CONFIRMADA:'Baixa confirmada',BAIXA_PENDENTE_DESFEITA:'Baixa pendente desfeita'})[v.type]||v.type)}</strong> · ${fmt(v.quantity)} und <time datetime="${esc(v.at)}">${damageDateFormatter.format(new Date(v.at))}</time>${v.receiptId?'<small>Recibo '+esc(v.receiptId)+'</small>':''}</li>`).join('')}</ul></div></details>`;
 }
 const damageOccurrenceSortFields={
   product:r=>r.product,
@@ -133,6 +162,15 @@ function damageDrawOccurrences(list,rows,key,stateKey,dateLabel,empty){
     const active=sort.column===column,direction=active?(sort.direction===1?'↑':'↓'):'↕';
     return `<button type="button" class="secondary" data-damage-sort="${column}" aria-pressed="${active}" aria-label="${label}${active?(sort.direction===1?', ordem crescente':', ordem decrescente'):''}"><span>${label}</span><span aria-hidden="true">${direction}</span></button>`;
   }).join('')}<span></span></div>${sorted.map(damageOccurrence).join('')}`:`<p class="small">${empty}</p>`;
+  for(const button of list.querySelectorAll('[data-damage-admin]'))button.onclick=async()=>{
+    const remove=button.dataset.damageAdmin==='remove';button.disabled=true;
+    try{
+      if(!await mtConfirmAction(remove?'Remover esta ocorrência inteira dos saldos e dos relatórios? A assinatura e os demais itens do recibo serão mantidos.':'Devolver todas as unidades com baixa pendente desta ocorrência para o reprocesso?'))return;
+      const url=remove?'/admin/damages/occurrence':'/admin/damages/writeoff/undo';
+      await api(url,{method:remove?'DELETE':'POST',body:JSON.stringify({id:button.dataset.id})});
+      state.feedback={text:remove?'Ocorrência removida.':'Baixa pendente desfeita.'};await load();
+    }catch(error){msg(error.message,true)}finally{button.disabled=false}
+  };
   list.querySelectorAll('details').forEach((el,i)=>{
     const row=sorted[i];el.dataset.occurrenceKey=key+':'+row.id+':'+(row.stageAt??'');
     if(expanded.has(el.dataset.occurrenceKey))el.open=true;
@@ -180,7 +218,8 @@ function damageReport(root){
 const damageMonitorStages=[
   ['damaged','Aguardando coleta','square-fragile'],
   ['processing','Aguardando reprocesso','clock-rotate-left'],
-  ['available','Aguardando recebimento','recycle']
+  ['available','Aguardando recebimento','recycle'],
+  ['awaitingWriteoff','Aguardando baixa','trash-arrow-down']
 ];
 function damageMonitor(root){
   root.innerHTML=`<section class="card damage-monitor-summary"><h2>Monitor de Avarias</h2><div class="damage-metrics damage-monitor-filters" role="group" aria-label="Filtrar por etapa">${damageMonitorStages.map(([key,label,icon])=>`<button type="button" class="secondary damage-metric damage-tone-${key}" data-monitor-stage="${key}" aria-pressed="${(state.damageMonitorStage||'damaged')===key}"><span class="damage-metric-icon">${mtIcon(icon)}</span><span class="damage-monitor-title">${label}</span><span class="damage-monitor-totals"><strong data-monitor-count>—</strong><span class="damage-monitor-products" data-monitor-products></span></span></button>`).join('')}</div></section><section class="card damage-occurrences"><h3>Ocorrências</h3><div class="damage-monitor-list" aria-live="polite">Carregando…</div></section>`;
@@ -216,22 +255,39 @@ logistics=function(){
   damageBaseLogistics();
   if(state.logisticsView==='registrar-avarias')damageReplace('register');
   if(state.logisticsView==='receber-avarias')damageReplace('receive');
+  if(state.logisticsView==='baixar-avarias')damageReplace('writeoff');
+  damageWriteoffNavCount();
   if(state.logisticsView==='paletes')damageReceiptView();
 };
 function damageReplace(mode){
   const nav=app.querySelector('.beta-tabs');if(!nav)return;
   while(nav.nextElementSibling)nav.nextElementSibling.remove();
-  nav.insertAdjacentHTML('afterend',damagePage(mode));damageWire(app);
+  nav.insertAdjacentHTML('afterend',mode==='writeoff'?damageWriteoffPage():damagePage(mode));damageWire(app);
+}
+function damageWriteoffNavCount(){
+  const total=(state.damageQueue||[]).reduce((sum,row)=>sum+(row.awaitingWriteoff||0),0);
+  app.querySelectorAll('[data-logistics="baixar-avarias"],[data-mt-view="baixar-avarias"]').forEach(button=>{
+    button.querySelector('.writeoff-nav-count')?.remove();
+    if(total)button.insertAdjacentHTML('beforeend',`<small class="writeoff-nav-count" title="${fmt(total)} unidades aguardando baixa">${fmt(total)}</small>`);
+  });
 }
 function damageReceiptView(){
-  const list=app.querySelector('.batch-avulsos');
-  if(!list)return;
-  const selected=(state.partials||[]).filter(p=>p.status==='PENDENTE'&&(state.batchPartials||[]).includes(p.id));
-  if(selected.length)list.insertAdjacentHTML('afterend','<ul class="damage-items">'+selected.map(p=>`<li><span>${esc(p.product)}</span><strong>${fmt(p.quantity)} und</strong></li>`).join('')+'</ul>');
-  list.insertAdjacentHTML('afterend',damageBatch());damageWire(app);
+  const panel=app.querySelector('.receipt-extra-items');if(!panel)return;
+  const partials=(state.batchPartials||[]).map(id=>(state.partials||[]).find(p=>p.id===id&&p.status==='PENDENTE')).filter(Boolean);
+  const section=(title,items,kind)=>`<section class="receipt-item-section"><h2 class="receipt-item-heading">${title}<span class="receipt-item-count">${fmt(items.length)}</span></h2><ul class="damage-items">${items.map(item=>`<li>${damageProduct(item)}<strong class="damage-count">${fmt(item.quantity)} und</strong><button type="button" class="secondary" data-receipt-remove="${kind}" data-id="${esc(kind==='partial'?item.id:item.barcode)}">Retirar</button></li>`).join('')||'<li class="small">Nenhum item adicionado.</li>'}</ul></section>`;
+  panel.innerHTML=section('Avulsos',partials,'partial')+section('Avarias',state.batchDamages||[],'damage');
+  panel.querySelectorAll('[data-receipt-remove]').forEach(button=>button.onclick=()=>{
+    if(button.dataset.receiptRemove==='partial')state.batchPartials=(state.batchPartials||[]).filter(id=>id!==button.dataset.id);
+    else state.batchDamages=(state.batchDamages||[]).filter(item=>item.barcode!==button.dataset.id);
+    damageReceiptView();
+    const confirm=app.querySelector('#confirm'),signature=app.querySelector('#signature');
+    if(confirm&&signature)confirm.disabled=!(signature.dataset.signed&&(state.batch.length+(state.batchPartials||[]).length+(state.batchDamages||[]).length));
+  });
 }
 admin=function(){
-  const view=state.adminView||'relatorio',modes={'producao-avarias':'production','registrar-avarias':'register','receber-avarias':'receive'};
+  const requested=state.adminView||'relatorio';
+  const view=mtCanView(requested)?requested:'relatorio';state.adminView=view;
+  const modes={'producao-avarias':'production','registrar-avarias':'register','receber-avarias':'receive'};
   damageBaseAdmin();
   const root=app.querySelector('.mt-admin-content');if(!root)return;
   if(modes[view]){root.innerHTML=damagePage(modes[view]);damageWire(root)}
@@ -239,16 +295,25 @@ admin=function(){
   if(view==='relatorio-avarias')damageReport(root);
   if(view==='monitor-avarias')damageMonitor(root);
   if(view==='receber')damageReceiptView();
+  if(view==='baixar-avarias'){root.innerHTML=damageWriteoffPage();damageWire(root)}
+  damageWriteoffNavCount();
 };
 const damageApplyLive=mtApplyLive;
 mtApplyLive=function(){
-  const previous=state.damageQueue;damageApplyLive();
+  const previous=state.damageQueue,previousPartials=state.partials;damageApplyLive();
+  if(previousPartials!==state.partials)damageReceiptView();
   if(previous!==state.damageQueue){
     app.querySelectorAll('[data-damage-stage]').forEach(list=>{
       const groups=damageGroups(list.dataset.damageStage);
-      list.innerHTML=damageRows(groups);
+      list.innerHTML=damageRows(groups,list.dataset.damageStage);
       list.closest('.damage-stage').querySelector('.damage-stage-counts').innerHTML=damageStageCounts(groups);
     });
+    damageWriteoffNavCount();
+    damageWire(app);
+    if(!app.querySelector('[data-writeoff-id]:checked')){
+      const writeoff=app.querySelector('#confirm-writeoff');
+      if(writeoff){writeoff.closest('.damage-stage').outerHTML=damageWriteoffPage();damageWire(app);}
+    }
     app.querySelector('.damage-monitor-list')?.refreshDamageMonitor();
   }
 };

@@ -4,15 +4,31 @@ test('avaria passa pela coleta, devolução parcial e recebimento assinado',asyn
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'mt-damage-')),token=crypto.randomBytes(24).toString('hex');
   const hash=crypto.createHash('sha256').update(token).digest('hex');
   fs.writeFileSync(path.join(dir,'sessions.json'),JSON.stringify({[hash]:{sankhyaCode:96,username:'Teste',remember:true,expiresAt:Date.now()+60000}}));
+  const otherToken=crypto.randomBytes(24).toString('hex');
+  const sessionFile=path.join(dir,'sessions.json'),sessions=JSON.parse(fs.readFileSync(sessionFile));
+  sessions[crypto.createHash('sha256').update(otherToken).digest('hex')]={...sessions[hash],sankhyaCode:97};
+  fs.writeFileSync(sessionFile,JSON.stringify(sessions));
+  fs.writeFileSync(path.join(dir,'integration-test.json'),JSON.stringify({access:[96],permissions:{96:{integration:true,settings:true,catalog:false}},accessUsers:{96:{name:'Teste'}}}));
   const socket=net.createServer();await new Promise(resolve=>socket.listen(0,'127.0.0.1',resolve));const port=socket.address().port;await new Promise(resolve=>socket.close(resolve));
   const child=spawn(process.execPath,['server.js'],{cwd:path.join(__dirname,'..'),env:{...process.env,PORT:String(port),DATA_FILE:path.join(dir,'data.json'),MOVETRACK_TEST_LOCAL:'1'},stdio:['ignore','pipe','pipe']});
   t.after(async()=>{if(child.exitCode===null&&child.signalCode===null){child.kill();await new Promise(resolve=>child.once('exit',resolve))}fs.rmSync(dir,{recursive:true,force:true})});
   await new Promise((resolve,reject)=>{child.once('exit',code=>reject(Error('Servidor saiu: '+code)));child.stderr.on('data',chunk=>reject(Error(String(chunk))));child.stdout.once('data',resolve)});
-  async function call(route,body,admin=false,expected=200){
-    const response=await fetch('http://127.0.0.1:'+port+'/api'+route,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(admin?{Authorization:'Bearer '+token}:{})},body:body&&JSON.stringify(body)});
+  async function call(route,body,admin=false,expected=200,method=body?'POST':'GET'){
+    const response=await fetch('http://127.0.0.1:'+port+'/api'+route,{method,headers:{'Content-Type':'application/json',...(admin?{Authorization:'Bearer '+(admin==='other'?otherToken:token)}:{})},body:body&&JSON.stringify(body)});
     assert.equal(response.status,expected,response.ok?'':await response.clone().text());
     return response.headers.get('content-type').includes('application/pdf')?Buffer.from(await response.arrayBuffer()):response.json();
   }
+  const limited=await call('/bootstrap',undefined,'other');
+  assert.deepEqual(limited.user.permissions,{integration:false,settings:false,catalog:false});
+  assert.equal(limited.settings,undefined);assert.equal(limited.products,undefined);
+  await call('/admin/integration',undefined,'other',403);
+  await call('/admin/settings',{},'other',403);
+  await call('/admin/products',{},'other',403);
+  await call('/admin/damages/monitor',undefined,'other');
+  await call('/admin/integration/access-batch',{action:'permissions',codes:[96],permissions:{96:{integration:false,settings:true,catalog:true}}},true,400);
+  await call('/admin/products',{},true,403);
+  await call('/admin/integration/access-batch',{action:'permissions',codes:[96],permissions:{96:{integration:true,settings:true,catalog:true}}},true);
+  assert(Array.isArray((await call('/bootstrap',undefined,true)).products));
   const boot=await call('/public/bootstrap'),barcode=boot.productCatalog[0].barcode;
   const {product}=await call('/public/damages/lookup',{barcode});
   await call('/admin/damage-reasons',{reasons:['Rasgo','Outro']},false,401);
@@ -35,8 +51,22 @@ test('avaria passa pela coleta, devolução parcial e recebimento assinado',asyn
   assert.equal(monitor.available.reduce((sum,row)=>sum+row.stageQuantity,0),3);
   assert.equal(monitor.available[0].stageAt,monitor.available[0].events.find(e=>e.type==='REPROCESSADO').at);
   const r=await call('/admin/damages/report',{},true);
-  assert.deepEqual(r.totals,{damagedUnits:12,awaitingCollection:0,awaitingReprocessing:6,awaitingReceipt:3,received:3});
+  assert.deepEqual(r.totals,{damagedUnits:12,awaitingCollection:0,awaitingReprocessing:6,awaitingReceipt:3,received:3,awaitingWriteoff:0,writtenOff:0});
   assert.equal(r.entries[0].events.at(-1).receiptId,receipt.id);
   assert.equal((await call('/admin/damages/report.pdf',{},true)).subarray(0,4).toString(),'%PDF');
   assert.equal((await call('/admin/report.pdf',{month:new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Recife',year:'numeric',month:'2-digit'}).format(new Date()),types:['avaria']},true)).subarray(0,4).toString(),'%PDF');
+  await call('/public/damages/writeoff/flag',{productCode:product.code,quantity:2});
+  const w=(await call('/public/bootstrap')).damageQueue.find(row=>row.awaitingWriteoff);
+  assert.equal(w.awaitingWriteoff,2);
+  await call('/public/damages/writeoff/confirm',{items:[{id:w.id,quantity:1}]},false,400);
+  await call('/public/damages/writeoff/confirm',{items:[{id:w.id,quantity:2}]});
+  await call('/public/damages/writeoff/confirm',{items:[{id:w.id,quantity:2}]},false,400);
+  assert.equal((await call('/admin/damages/report',{},true)).totals.writtenOff,2);
+  const receivedId=r.entries.find(row=>row.received>0).id;
+  await call('/admin/damages/occurrence',{id:receivedId},false,401,'DELETE');
+  await call('/admin/damages/occurrence',{id:receivedId},true,200,'DELETE');
+  const remaining=await call('/bootstrap',undefined,true);
+  assert.equal(remaining.receipts[0].signature,receipt.signature);
+  assert.deepEqual(remaining.receipts[0].damageItems,[]);
+  assert.equal((await call('/admin/damages/report',{},true)).entries.length,1);
 });

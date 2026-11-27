@@ -1,4 +1,4 @@
-const CACHE = 'movetrack-v1.9.3';
+const CACHE = 'movetrack-v1.10.0';
 const ASSETS = [
   '/', '/producao', '/logistica', '/admin', '/producao.html', '/logistica.html', '/admin.html', '/style.css', '/app.js', '/movetrack.css', '/movetrack.js', '/damage.js', '/damage.css', '/barcode-ean.js', '/movetrack-mark.svg', '/movetrack-logo.svg', '/movetrack-logo-light.svg',
   '/vendor/jsQR.js', '/vendor/fontawesome-free-icons.js', '/melodia-logo.png', '/manifest.webmanifest', '/manifest-producao.webmanifest', '/manifest-logistica.webmanifest', '/manifest-admin.webmanifest',

@@ -647,3 +647,8 @@ button.mt-iconized:has(>.mt-button-icon){display:inline-flex;align-items:center;
 .camera-preview .qr-guide.barcode-guide{inset:33% 7%;border-radius:6px;box-shadow:0 0 0 500px #001a3866}
 .camera-preview .barcode-guide span{width:12%;height:35%}
 .camera-preview .barcode-guide::after{content:"";position:absolute;top:50%;left:4%;right:4%;height:2px;transform:translateY(-50%);background:#ff5971;box-shadow:0 0 6px #001834}
+@media(min-width:1101px){
+ #app .mt-sidebar .mt-menu-item:has(.writeoff-nav-count)>span{min-width:0}
+ #app .mt-collapsed .mt-sidebar .writeoff-nav-count{position:absolute;right:0;top:0;font-size:.65rem}
+ #app .mt-collapsed .mt-sidebar .mt-menu-item{position:relative}
+}

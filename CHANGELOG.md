@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.10.0 — Baixa de avarias e permissões
+- A Produção pode encaminhar parte ou todo o saldo de reprocesso para baixa.
+- A Logística confirma baixas em lote, sem leitura de código.
+- O Admin pode remover ocorrências e desfazer baixas pendentes.
+- Integração, Configurações e Catálogo de Produtos têm permissões separadas por usuário.
+- O recebimento usa títulos e contadores no mesmo padrão para paletes, avulsos e avarias.
+
 ## v1.9.3 — Navegação e ocorrências
 - Destaque da tela atual e da sua área no menu, independente da seção expandida.
 - Ícone digital, espaçamento e cards ajustados no Monitor de Avarias.

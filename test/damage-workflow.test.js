@@ -31,7 +31,7 @@ test('relatório filtra pela data local do registro e mostra saldos atuais', () 
   flow.reprocess(records, 1, 4);
   flow.receive(records, 1, 2, 'recibo');
   const result = flow.report(records, {from: '2026-10-01', to: '2026-10-31', brand: 'Marca'});
-  assert.deepEqual(result.totals, {damagedUnits: 10, awaitingCollection: 0, awaitingReprocessing: 6, awaitingReceipt: 2, received: 2});
+  assert.deepEqual(result.totals, {damagedUnits: 10, awaitingCollection: 0, awaitingReprocessing: 6, awaitingReceipt: 2, received: 2, awaitingWriteoff:0, writtenOff:0});
   assert.deepEqual(result.reasons, [{name: 'Rasgada', quantity: 10}]);
   assert.equal(flow.report(records, {from: '2026-11-01'}).entries.length, 0);
 });
@@ -65,4 +65,26 @@ test('monitor usa as datas reais de entrada e conserva o saldo de saídas parcia
   assert.deepEqual(m.damaged,[]);
   assert.deepEqual(m.processing.map(r=>[r.stageAt,r.stageQuantity]),[[stamp(24),2]]);
   assert.deepEqual(m.available.map(r=>[r.stageAt,r.stageQuantity]),[[stamp(26),6],[stamp(25),1]]);
+});
+
+test('remoção recalcula apenas o saldo da avaria removida no recibo misto',()=>{
+  const damages=[],product={code:7,name:'Produto',barcode:'123'},reason='Rasgo';
+  const a=flow.register(damages,{product,quantity:3,reason},[reason]);
+  flow.register(damages,{product,quantity:4,reason},[reason]);
+  flow.collect(damages,7);flow.reprocess(damages,7,7);flow.receive(damages,7,7,'r1');
+  const receipt={id:'r1',signature:'assinatura',palletIds:['p1'],partialIds:['a1'],damageItems:[{productCode:7,barcode:'123',quantity:7}]};
+  const data={damages,receipts:[receipt]};flow.removeDamage(data,a.id);
+  assert.equal(receipt.damageItems[0].quantity,4);
+  assert.deepEqual([receipt.palletIds,receipt.partialIds,receipt.signature],[['p1'],['a1'],'assinatura']);
+  assert.equal(flow.report(data.damages).totals.received,4);
+});
+
+test('desfazer a baixa pendente conserva baixas já confirmadas e retorna saldo ao reprocesso',()=>{
+  const records=[],product={code:7,name:'Produto'},reason='Rasgo';
+  const row=flow.register(records,{product,quantity:10,reason},[reason]);
+  flow.collect(records,7);flow.flagWriteoff(records,7,3);
+  flow.confirmWriteoff(records,[{id:row.id,quantity:3}]);
+  flow.flagWriteoff(records,7,2);flow.undoWriteoff(records,row.id);
+  assert.equal(row.processing,7);assert.equal(row.writtenOff,3);assert.equal(row.awaitingWriteoff,0);
+  assert.equal(flow.monitor(records).processing.reduce((sum,r)=>sum+r.stageQuantity,0),7);
 });

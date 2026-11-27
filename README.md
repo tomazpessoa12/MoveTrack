@@ -9,7 +9,7 @@
 
 Aplicação web desenvolvida para digitalizar o controle de transferência de produtos acabados entre a fábrica e o galpão de armazenagem da Melodia Pet.
 
-**Versão atual:** `v1.9.3` · Consulte o histórico em [CHANGELOG.md](CHANGELOG.md).
+**Versão atual:** `v1.10.0` · Consulte o histórico em [CHANGELOG.md](CHANGELOG.md).
 
 ## O desafio
 
@@ -160,3 +160,14 @@ O acesso ao Admin utiliza usuário e senha do Sankhya Om. Inicialmente somente o
 ## Fluxo de avarias
 
 A Logística registra as avarias por código de barras, a Produção coleta e reprocessa as unidades, e a Logística confirma o recebimento. O Admin acompanha os saldos e as datas de entrada de cada etapa no Monitor de Avarias e consulta o histórico no Relatório de Avarias.
+
+### Baixa de avarias e controle de acesso
+
+A Produção pode encaminhar unidades sem reprocesso à fila Aguardando Baixa.
+A Logística executa a baixa no Sankhya e confirma os itens em **Baixar Avarias**.
+O MoveTrack registra essa confirmação sem movimentar o estoque no ERP.
+
+Os usuários autenticados podem acessar as telas operacionais do Admin.
+Em **Integração → Controle de acessos**, autorize separadamente Integração,
+Configurações e Catálogo de Produtos. Deve haver ao menos um usuário com
+acesso à Integração para gerenciar a lista.

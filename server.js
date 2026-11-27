@@ -65,15 +65,15 @@ function monthlySettings(current,input){
  const changed=current.monthlyReportEnabled!==input.monthlyReportEnabled||Number(current.monthlyReportDay)!==day||current.monthlyReportHour!==hour;
  return{monthlyReportEnabled:input.monthlyReportEnabled,monthlyReportDay:day,monthlyReportHour:hour,monthlyReportEnabledAt:changed?now():current.monthlyReportEnabledAt};
 }
-function publicUser(u) { return { id: u.id, name: u.name, sector: u.sector, username: u.username, active: u.active, forcePasswordChange: u.forcePasswordChange, code:u.code, integrationAllowed:u.integrationAllowed===true }; }
+function publicUser(u) { return { id: u.id, name: u.name, sector: u.sector, username: u.username, active: u.active, forcePasswordChange: u.forcePasswordChange, code:u.code, permissions:u.permissions,integrationAllowed:u.permissions?.integration===true }; }
 function tokenUser(req,data){
  const key=sessionKey((req.headers.authorization||'').replace('Bearer ','')),session=sessions.get(key);
  if(!session)return null;
- if(session.sankhyaCode!==undefined){if(session.expiresAt<=Date.now()){sessions.delete(key);saveSessions();return null}return {id:'sankhya:'+session.sankhyaCode,code:session.sankhyaCode,name:session.username,username:session.username,sector:'Administrador',active:true,integrationAllowed:integration.read().access.includes(session.sankhyaCode)}}
+ if(session.sankhyaCode!==undefined){if(session.expiresAt<=Date.now()){sessions.delete(key);saveSessions();return null}return {id:'sankhya:'+session.sankhyaCode,code:session.sankhyaCode,name:session.username,username:session.username,sector:'Administrador',active:true,permissions:integration.permissionsFor(integration.read(),session.sankhyaCode)}}
  // Local administrative sessions from versions before 1.8.0 cannot bypass Sankhya login.
  sessions.delete(key);saveSessions();return null;
 }
-function damageQueue(data){return (data.damages||[]).filter(d=>d.damaged||d.processing||d.available).map(({product,productCode,barcode,damaged,processing,available})=>({product,productCode,barcode,damaged,processing,available}))}
+function damageQueue(data){return (data.damages||[]).filter(d=>d.damaged||d.processing||d.available||d.awaitingWriteoff).map(({id,product,productCode,barcode,damaged,processing,available,awaitingWriteoff})=>({id,product,productCode,barcode,damaged,processing,available,awaitingWriteoff}))}
 function sendLive(req,res,data,admin=false){
  const snapshot={pallets:data.pallets,partials:data.partials||[],receipts:admin?data.receipts:undefined,summary:summary(data),damageQueue:damageQueue(data),damageReasons:data.settings.damageReasons,productCatalog:data.products.filter(item=>item.active).map(({code,name})=>({code,name})),productLines:data.settings.productLines||[],defaultProductColor:data.settings.defaultProductColor||'#001834'};
  const payload=JSON.stringify(snapshot),etag='"'+crypto.createHash('sha256').update(payload).digest('hex')+'"';
@@ -162,7 +162,7 @@ const server = http.createServer(async (req, res) => {
       try{identity=await loginSankhya({ambiente:c.ambiente,clientId:c.clientId,clientSecret:c.clientSecret,token:c.token,username:String(b.username||''),password:String(b.password||'')})}catch(e){return send(res,401,{error:e.message})}
       const token=crypto.randomBytes(24).toString('hex'),remember=b.remember===true,username=String(b.username||'');
       sessions.set(sessionKey(token),{sankhyaCode:identity.code,username,remember,expiresAt:Date.now()+(remember?30*24:12)*60*60*1000});saveSessions();
-      return send(res,200,{token,user:publicUser({id:'sankhya:'+identity.code,code:identity.code,name:username,username,sector:'Administrador',active:true,integrationAllowed:c.access.includes(identity.code)})});
+      return send(res,200,{token,user:publicUser({id:'sankhya:'+identity.code,code:identity.code,name:username,username,sector:'Administrador',active:true,permissions:integration.permissionsFor(c,identity.code)})});
     }
     if(req.method==='POST'&&url.pathname==='/api/logout'){sessions.delete(sessionKey((req.headers.authorization||'').replace('Bearer ','')));saveSessions();return send(res,200,{ok:true})}
     if (req.method === 'POST' && url.pathname === '/api/reset-request') { const b = await body(req); const u = data.users.find(x => x.username.toLowerCase() === String(b.username || '').toLowerCase()); if (u) { data.resetRequests = data.resetRequests.filter(x => x.userId !== u.id); data.resetRequests.push({ id: crypto.randomUUID(), userId: u.id, requestedAt: now() }); writeData(data); } return send(res, 200, { ok: true }); }
@@ -181,6 +181,12 @@ const server = http.createServer(async (req, res) => {
       if(matches.length!==1)throw Error(matches.length?'Código de barras associado a mais de um produto.':'Produto não encontrado no catálogo.');
       const item=damage.register(data.damages,{product:matches[0],quantity:b.quantity,reason:b.reason,observation:b.observation},data.settings.damageReasons);
       writeData(data);return send(res,201,{damage:item});
+    }
+    if(req.method==='POST'&&['/api/public/damages/writeoff/flag','/api/public/damages/writeoff/confirm'].includes(url.pathname)){
+      const b=await body(req);data=readData();const records=data.damages||[];
+      if(url.pathname.endsWith('/flag'))damage.flagWriteoff(records,b.productCode,b.quantity);
+      else damage.confirmWriteoff(records,b.items);
+      writeData(data);return send(res,200,{ok:true});
     }
     if(req.method==='POST' && ['/api/public/damages/collect','/api/public/damages/reprocess'].includes(url.pathname)) {
       const b=await body(req);data=readData();data.damages=data.damages||[];
@@ -221,7 +227,18 @@ const server = http.createServer(async (req, res) => {
 
     const user = tokenUser(req, data); if (!user) return send(res, 401, { error: 'Sessão expirada. Entre novamente.' });
     if(req.method==='GET'&&url.pathname==='/api/live')return sendLive(req,res,data,true);
-    if (req.method === 'GET' && url.pathname === '/api/bootstrap') return send(res, 200, { user: publicUser(user), pallets: data.pallets, partials:data.partials||[], damageQueue:damageQueue(data), damageReasons:data.settings.damageReasons, receipts: data.receipts, summary: summary(data), products: can(user, ['Administrador']) ? data.products : undefined, settings: can(user, ['Administrador']) ? {...data.settings,discordWebhook:undefined} : undefined, users: can(user, ['Administrador']) ? data.users.map(publicUser) : undefined, resetRequests: can(user, ['Administrador']) ? data.resetRequests : undefined });
+    if (req.method === 'GET' && url.pathname === '/api/bootstrap') return send(res, 200, { user: publicUser(user), pallets: data.pallets, partials:data.partials||[], damageQueue:damageQueue(data), damageReasons:data.settings.damageReasons, receipts: data.receipts, summary: summary(data), productCatalog:data.products.filter(item=>item.active).map(({code,name})=>({code,name})), products: user.permissions?.catalog ? data.products : undefined, settings: user.permissions?.settings ? {...data.settings,discordWebhook:undefined} : undefined, users: can(user, ['Administrador']) ? data.users.map(publicUser) : undefined, resetRequests: can(user, ['Administrador']) ? data.resetRequests : undefined });
+    const protectedScreen=/^\/api\/admin\/products(?:\/|$)/.test(url.pathname)?'catalog':
+      ['/api/admin/settings','/api/admin/damage-reasons'].includes(url.pathname)?'settings':null;
+    if(protectedScreen&&!user.permissions?.[protectedScreen])return send(res,403,{error:'Seu usuário não tem acesso a esta tela.'});
+    if(['DELETE','POST'].includes(req.method)&&url.pathname.startsWith('/api/admin/damages/')){
+      if((req.method==='DELETE'&&url.pathname==='/api/admin/damages/occurrence')||(req.method==='POST'&&url.pathname==='/api/admin/damages/writeoff/undo')){
+        if(!can(user,['Administrador']))return send(res,403,{error:'Acesso restrito ao Admin.'});
+        const {id}=await body(req);if(typeof id!=='string'||!id)throw Error('Ocorrência inválida.');data=readData();
+        if(req.method==='DELETE')damage.removeDamage(data,id);else damage.undoWriteoff(data.damages||[],id);
+        writeData(data);return send(res,200,{ok:true});
+      }
+    }
     if(req.method==='POST' && url.pathname==='/api/admin/damage-reasons') {
       const b=await body(req);
       if(!Array.isArray(b.reasons)||!b.reasons.length||b.reasons.length>100)throw Error('Informe entre 1 e 100 motivos.');
@@ -238,12 +255,18 @@ const server = http.createServer(async (req, res) => {
       const filters=await body(req);data=readData();const report=damage.report(data.damages||[],filters);return send(res,200,{...report,options:damage.reportOptions(data.damages||[])});
     }
     if(url.pathname.startsWith('/api/admin/integration')){
-      if(!user.integrationAllowed)return send(res,403,{error:'Acesso restrito à integração.'});
+      if(!user.permissions?.integration)return send(res,403,{error:'Acesso restrito à integração.'});
       const c=integration.read();
-      if(req.method==='GET'&&url.pathname==='/api/admin/integration'){let cache=c.accessUsers||{};if(c.access.some(code=>!cache[String(code)])){try{const users=await listActiveUsers(c);const fresh=integration.read();fresh.accessUsers=fresh.accessUsers||{};for(const u of users)if(fresh.access.includes(u.code))fresh.accessUsers[String(u.code)]={name:u.name,group:u.group};integration.save(fresh);cache=fresh.accessUsers}catch{}}return send(res,200,{ambiente:c.ambiente,clientIdConfigured:!!c.clientId,secretConfigured:!!c.clientSecret,tokenConfigured:!!c.token,host:c.host,access:c.access,accessUsers:cache,webhookConfigured:!!data.settings.discordWebhook})}
+      if(req.method==='GET'&&url.pathname==='/api/admin/integration'){let cache=c.accessUsers||{};if(c.access.some(code=>!cache[String(code)])){try{const users=await listActiveUsers(c);const fresh=integration.read();fresh.accessUsers=fresh.accessUsers||{};for(const u of users)if(fresh.access.includes(u.code))fresh.accessUsers[String(u.code)]={name:u.name,group:u.group};integration.save(fresh);cache=fresh.accessUsers}catch{}}return send(res,200,{ambiente:c.ambiente,clientIdConfigured:!!c.clientId,secretConfigured:!!c.clientSecret,tokenConfigured:!!c.token,host:c.host,access:c.access,permissions:c.permissions,accessUsers:cache,webhookConfigured:!!data.settings.discordWebhook})}
       if(req.method==='POST'&&url.pathname==='/api/admin/integration'){const b=await body(req);if(!['sandbox','producao'].includes(b.ambiente))throw Error('Ambiente inválido.');for(const k of ['clientId','clientSecret','token'])if(typeof b[k]==='string'&&b[k].trim())c[k]=b[k].trim();c.ambiente=b.ambiente;const host=String(b.host||'').trim();if(!/^[a-zA-Z0-9.:-]+$/.test(host))throw Error('Endereço inválido.');c.host=host;integration.save(c);if(typeof b.webhook==='string'&&b.webhook.trim()){data.settings.discordWebhook=b.webhook.trim();writeData(data)}return send(res,200,{ok:true})}
-      if(req.method==='POST'&&url.pathname==='/api/admin/integration/access'){const b=await body(req);if(b.code===null||b.code===undefined||b.code==='')throw Error('Usuário inválido.');const code=Number(b.code);if(!Number.isSafeInteger(code)||code<0)throw Error('Usuário inválido.');if(b.action==='add'){const users=await listActiveUsers(c);if(!users.some(x=>x.code===code))throw Error('Usuário ativo não encontrado.');if(!c.access.includes(code))c.access.push(code)}else if(b.action==='remove'){if(c.access.includes(code)&&c.access.length<=1)throw Error('Mantenha ao menos um usuário autorizado.');c.access=c.access.filter(x=>x!==code)}else throw Error('Ação inválida.');integration.save(c);return send(res,200,{ok:true})}
-      if(req.method==='POST'&&url.pathname==='/api/admin/integration/access-batch'){const b=await body(req);if(!Array.isArray(b.codes)||!b.codes.length||b.codes.length>1000||b.codes.some(x=>!Number.isSafeInteger(x)||x<0))throw Error('Seleção inválida.');const codes=[...new Set(b.codes)];if(b.action==='add'){const users=await listActiveUsers(c),map=new Map(users.map(u=>[u.code,u]));if(codes.some(code=>!map.has(code)))throw Error('Um ou mais usuários não estão ativos. Atualize a lista.');const fresh=integration.read();fresh.accessUsers=fresh.accessUsers||{};for(const code of codes){if(!fresh.access.includes(code))fresh.access.push(code);const u=map.get(code);fresh.accessUsers[String(code)]={name:u.name,group:u.group}}integration.save(fresh)}else if(b.action==='remove'){const remaining=c.access.filter(code=>!codes.includes(code));if(!remaining.length)throw Error('Mantenha ao menos um usuário autorizado.');c.access=remaining;c.accessUsers=c.accessUsers||{};for(const code of codes)delete c.accessUsers[String(code)];integration.save(c)}else throw Error('Ação inválida.');return send(res,200,{ok:true})}
+      if(req.method==='POST'&&url.pathname==='/api/admin/integration/access-batch'){
+        const b=await body(req);
+        const users=b.action==='add'?await listActiveUsers(c):[];
+        const fresh=integration.read();
+        if(!integration.permissionsFor(fresh,user.code).integration)return send(res,403,{error:'Acesso restrito à integração.'});
+        integration.save(integration.updateAccess(fresh,b,users));
+        return send(res,200,{ok:true});
+      }
       if(req.method==='GET'&&url.pathname==='/api/admin/integration/users'){const users=await listActiveUsers(c),fresh=integration.read();fresh.accessUsers=fresh.accessUsers||{};for(const u of users)if(fresh.access.includes(u.code))fresh.accessUsers[String(u.code)]={name:u.name,group:u.group};integration.save(fresh);return send(res,200,{users})}
       if(req.method==='GET'&&url.pathname==='/api/admin/integration/certificate'){const f='/certs/caddy/pki/authorities/local/root.crt';if(!fs.existsSync(f))return send(res,404,{error:'Certificado ainda não disponível.'});res.writeHead(200,{'Content-Type':'application/x-x509-ca-cert','Content-Disposition':'attachment; filename="movetrack-ca.crt"','Cache-Control':'no-store'});return fs.createReadStream(f).pipe(res)}
       return send(res,404,{error:'Rota não encontrada.'});
@@ -321,8 +344,8 @@ const server = http.createServer(async (req, res) => {
       const options=await body(req),buffer=await monthlyPdf(data,{month:options.month,types:options.types,order:options.order});
       res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':`inline; filename="MoveTrack-Relatorio-${options.month}.pdf"`,'Cache-Control':'no-store'});return res.end(buffer);
     }
-    if (req.method === 'POST' && url.pathname === '/api/admin/settings') { if (!can(user, ['Administrador'])) return send(res, 403, { error: 'Sem permissão.' }); const b = await body(req); data=readData(); const monthly=monthlySettings(data.settings,b); if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(b.discordHour||''))) throw new Error('Informe o horário no formato 24h (HH:MM).'); Object.assign(data.settings,monthly);if(b.discordWebhook!==undefined&&user.integrationAllowed)data.settings.discordWebhook = String(b.discordWebhook || '').trim(); data.settings.discordHour = b.discordHour; data.settings.discordDays = (b.discordDays||[]).map(Number).filter(x=>Number.isInteger(x)&&x>=0&&x<=6);data.settings.defaultProductColor=/^#[0-9a-f]{6}$/i.test(String(b.defaultProductColor||''))?String(b.defaultProductColor):'#001834';data.settings.productLines=(b.productLines||[]).map(x=>({name:String(x.name||'').trim(),match:String(x.match||'').trim(),color:/^#[0-9a-f]{6}$/i.test(String(x.color||''))?String(x.color):data.settings.defaultProductColor})).filter(x=>x.name&&x.match); writeData(data); return send(res, 200, { ok: true }); }
-    if (req.method === 'POST' && url.pathname === '/api/admin/test-discord') { if (!can(user, ['Administrador'])) return send(res, 403, { error: 'Sem permissão.' }); await sendDiscord(data); return send(res, 200, { ok: true }); }
+    if (req.method === 'POST' && url.pathname === '/api/admin/settings') { if (!can(user, ['Administrador'])) return send(res, 403, { error: 'Sem permissão.' }); const b = await body(req); data=readData(); const monthly=monthlySettings(data.settings,b); if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(b.discordHour||''))) throw new Error('Informe o horário no formato 24h (HH:MM).'); Object.assign(data.settings,monthly);if(b.discordWebhook!==undefined&&user.permissions?.integration)data.settings.discordWebhook = String(b.discordWebhook || '').trim(); data.settings.discordHour = b.discordHour; data.settings.discordDays = (b.discordDays||[]).map(Number).filter(x=>Number.isInteger(x)&&x>=0&&x<=6);data.settings.defaultProductColor=/^#[0-9a-f]{6}$/i.test(String(b.defaultProductColor||''))?String(b.defaultProductColor):'#001834';data.settings.productLines=(b.productLines||[]).map(x=>({name:String(x.name||'').trim(),match:String(x.match||'').trim(),color:/^#[0-9a-f]{6}$/i.test(String(x.color||''))?String(x.color):data.settings.defaultProductColor})).filter(x=>x.name&&x.match); writeData(data); return send(res, 200, { ok: true }); }
+    if (req.method === 'POST' && url.pathname === '/api/admin/test-discord') { if (!user.permissions?.integration&&!user.permissions?.settings) return send(res, 403, { error: 'Sem permissão.' }); await sendDiscord(data); return send(res, 200, { ok: true }); }
     return send(res, 404, { error: 'Rota não encontrada.' });
   } catch (error) { return send(res, 400, { error: error.message || 'Não foi possível concluir a operação.' }); }
 });

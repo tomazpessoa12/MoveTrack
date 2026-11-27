@@ -3,7 +3,7 @@ const PDFDocument=require('pdfkit');
 const {report}=require('./damage-workflow');
 const fmt=n=>Number(n).toLocaleString('pt-BR');
 const stamp=value=>new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Recife',dateStyle:'short',timeStyle:'short'}).format(new Date(value));
-const labels={damagedUnits:'Registradas',awaitingCollection:'Aguardando coleta',awaitingReprocessing:'Aguardando reprocesso',awaitingReceipt:'Disponíveis para recebimento',received:'Recebidas'};
+const labels={damagedUnits:'Registradas',awaitingCollection:'Aguardando coleta',awaitingReprocessing:'Aguardando reprocesso',awaitingReceipt:'Disponíveis para recebimento',received:'Recebidas',awaitingWriteoff:'Aguardando baixa',writtenOff:'Baixas confirmadas'};
 module.exports=function damagePdf(data,filters={}){
   const r=report(data.damages||[],filters);
   return new Promise((resolve,reject)=>{
